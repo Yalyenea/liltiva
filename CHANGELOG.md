@@ -17,7 +17,7 @@
 - **macOS**: add SVIP AI tuning with independent NCAE decoding, official per-song EQ, adjustable strength, five personal preferences and account-scoped offline caching; process high-resolution sources at their original sample rate.
 - **macOS**: add smart and preset effects with local stereo, reverb and impulse-response processing, plus emotion tuning based on official song analysis; check account entitlements before applying effects.
 - **macOS**: add interface-language selection for system, Simplified Chinese and English, with an in-app restart action.
-- **macOS**: add separate playlist (F) and all-music (Shift-F) search, row selection and playback, seeking, mute, now-playing and desktop-lyrics shortcuts; support filtering, resetting and clearing bindings with conflict detection.
+- **macOS**: add separate playlist (F) and all-music (Shift-F) search, row selection and playback, seeking, mute, now-playing and desktop-lyrics shortcuts; Command-Return plays the current collection and playback buttons show the configured shortcut on hover; support filtering, resetting and clearing bindings with conflict detection.
 
 ### Fixed
 
@@ -33,6 +33,8 @@
 
 ### Improved
 
+- **macOS**: unify compact headers across playlists, liked songs, daily recommendations and library pages; align text and action positions, and center track numbers and play indicators within song rows.
+- **macOS**: keep click-to-cycle playback order and add a right-click menu for quick selection, including Heartbeat Mode; discard stale recommendation and Personal FM responses after a newer playback choice.
 - **macOS**: stream stereo high-resolution audio through the effects chain at its source rate, switch effects without reloading the song, promote preloaded streams without restarting transfers and bound decoded audio buffers.
 - **macOS**: share a compact effects panel between the playback bar and settings, with a master switch, AI preferences, compact preset rows and loading/error feedback; remove repeated descriptions and implementation labels, and size the popup to its content.
 - **macOS**: unify in-app popovers and settings selectors with opaque backgrounds, subtle selected and hover rows, consistent spacing and keyboard navigation; remove selection checkmarks and keep popup input ahead of playback shortcuts.
@@ -69,7 +71,7 @@
 - **macOS**：新增 SVIP AI 调音，独立解码 NCAE 音效包，应用官方逐曲均衡参数，支持强度调节、五项个性偏好和按账号缓存离线参数；高解析音源按源采样率处理。
 - **macOS**：接入智能音效和预设音效，支持本地立体声、混响及脉冲响应处理；根据官方歌曲分析数据提供情绪调音，应用音效前校验账号权益。
 - **macOS**：新增界面语言选项，支持跟随系统、简体中文和 English，并提供应用内重启。
-- **macOS**：新增歌单内搜索（F）、全局搜索（Shift-F）、选歌与播放、快进后退、静音、播放页和桌面歌词快捷键；支持筛选、重置、清除绑定和冲突检测。
+- **macOS**：新增歌单内搜索（F）、全局搜索（Shift-F）、选歌与播放、快进后退、静音、播放页和桌面歌词快捷键；默认 ⌘↩ 播放当前歌单，播放按钮悬停显示已设置的快捷键；支持筛选、重置、清除绑定和冲突检测。
 
 ### 修复
 
@@ -85,6 +87,8 @@
 
 ### 改进
 
+- **macOS**：歌单、喜欢、日推和资料库共用紧凑头部，文字与操作位置统一对齐；歌曲序号和播放图标在行内垂直居中。
+- **macOS**：保留单击循环切换播放顺序，右键可快速选择并开启心动模式；后续播放操作会使过时的推荐和私人漫游响应失效。
 - **macOS**：高解析立体声音源按原采样率流式处理音效，切换音效无需重新加载歌曲；预加载音源直接接入播放，复用传输并限制已解码音频缓冲。
 - **macOS**：播放栏与设置页共用紧凑音效面板，集中展示总开关、AI 偏好、紧凑预设和加载或错误状态；删除重复说明与实现标签，弹窗高度随内容调整。
 - **macOS**：应用内弹窗与设置选择器统一采用实色背景、浅色选中与悬停行、统一间距及键盘导航；移除选中对勾，让弹窗优先接收按键。

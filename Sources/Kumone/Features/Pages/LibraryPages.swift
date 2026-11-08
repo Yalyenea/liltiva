@@ -10,37 +10,48 @@ struct RecentsView: View {
     private let player = PlayerService.shared
 
     var body: some View {
-        TrackListScrollView(trackIDs: records.map { $0.song.id }, style: .compact, spacing: 16) {
-            VStack(alignment: .leading, spacing: 16) {
-                AdaptiveStack(horizontalMinimum: 380, spacing: 12) {
-                    Picker("", selection: $week) {
+        TrackListScrollView(trackIDs: records.map { $0.song.id }, style: .full, spacing: 14,
+                            headerHeight: 142, playCollection: playCollection) {
+            VStack(alignment: .leading, spacing: 14) {
+                SongCollectionPageHeading(title: String(localized: "最近播放"), systemImage: "clock") {
+                    Picker("播放记录范围", selection: $week) {
                         Text("所有时间").tag(false)
                         Text("最近一周").tag(true)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 200)
-
-                    Button {
-                        player.play(tracks: records.map(\.song), source: .none, context: .recents)
-                    } label: {
-                        Label("播放全部", systemImage: "play.fill")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(Theme.accentGradient, in: Capsule())
-                    }
-                    .buttonStyle(.pressable)
-                    .disabled(records.isEmpty)
-                    Button { Task { await load(force: true) } } label: { Image(systemName: "arrow.clockwise") }
-                        .buttonStyle(.plain)
+                    .frame(width: 200, height: 20)
+                } actions: {
+                    SongCollectionActionRow {
+                        Button {
+                            _ = playCollection()
+                        } label: {
+                            Label("播放全部", systemImage: "play.fill")
+                        }
+                        .buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
+                        .collectionPlaybackHint()
+                        .disabled(records.isEmpty)
+                    } secondary: {
+                        Button { Task { await load(force: true) } } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .buttonStyle(SongCollectionActionStyle(iconOnly: true))
                         .accessibilityLabel("刷新").help("刷新")
                         .disabled(model.isRefreshing || account.authenticatedAccountID == nil)
+                    } tertiary: {
+                        Color.clear
+                    } search: {
+                        Color.clear
+                    }
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
-                .padding(.top, 12)
-
+                .padding(.top, 16)
+            }
+        } rows: { layout in
+            recordList(layout: layout)
+                .padding(.horizontal, Theme.Layout.contentInset - 10)
+        } footer: {
+            VStack(alignment: .leading, spacing: 14) {
                 if model.isLoading {
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: 300)
@@ -57,12 +68,8 @@ struct RecentsView: View {
                         Button("重试") { Task { await load(force: true) } }
                     }.font(.callout).padding(.horizontal, Theme.Layout.contentInset)
                 }
+                PlayerClearanceSpacer()
             }
-        } rows: { layout in
-            recordList(layout: layout)
-                .padding(.horizontal, Theme.Layout.contentInset - 10)
-        } footer: {
-            PlayerClearanceSpacer()
         }
         .navigationTitle("最近播放")
         .task(id: "\(account.socialSession ?? "guest"):\(week)") {
@@ -88,7 +95,7 @@ struct RecentsView: View {
             track: record.song,
             index: index + 1,
             totalCount: records.count,
-            style: .compact,
+            style: .full,
             trailingText: String(localized: "\(record.playCount) 次")
         ) {
             player.play(tracks: records.map(\.song), source: .none, startAt: record.song,
@@ -98,6 +105,13 @@ struct RecentsView: View {
 
     private var records: [PlayRecordItem] {
         model.scope == account.offlineScope && account.authenticatedAccountID != nil ? model.value ?? [] : []
+    }
+
+    private func playCollection() -> Bool {
+        let tracks = records.map(\.song)
+        guard !tracks.isEmpty else { return false }
+        player.play(tracks: tracks, source: .none, context: .recents)
+        return true
     }
 
     private func load(force: Bool = false) async {
@@ -124,37 +138,49 @@ struct CloudView: View {
 
     var body: some View {
         let displayed = tracks
-        TrackListScrollView(trackIDs: displayed.map(\.id), style: .compact, spacing: 16) {
-            VStack(alignment: .leading, spacing: 16) {
-                AdaptiveStack(horizontalMinimum: 440, spacing: 12) {
-                    if let sizeInfo {
-                        Text(sizeInfo)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
-                    Button {
-                        player.play(tracks: tracks, source: .cloud, context: .cloud)
-                    } label: {
-                        Label("播放全部", systemImage: "play.fill")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(Theme.accentGradient, in: Capsule())
-                    }
-                    .buttonStyle(.pressable)
-                    .disabled(displayed.isEmpty)
-                    Button { Task { await model.load(force: true) } } label: { Image(systemName: "arrow.clockwise") }
-                        .buttonStyle(.plain)
+        TrackListScrollView(trackIDs: displayed.map(\.id), style: .full, spacing: 14,
+                            headerHeight: 142, playCollection: playCollection) {
+            VStack(alignment: .leading, spacing: 14) {
+                SongCollectionPageHeading(title: String(localized: "音乐云盘"), subtitle: sizeInfo,
+                                          systemImage: "icloud") {
+                    EmptyView()
+                } actions: {
+                    SongCollectionActionRow {
+                        Button {
+                            _ = playCollection()
+                        } label: {
+                            Label("播放全部", systemImage: "play.fill")
+                        }
+                        .buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
+                        .collectionPlaybackHint()
+                        .disabled(displayed.isEmpty)
+                    } secondary: {
+                        Button { Task { await model.load(force: true) } } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .opacity(model.isRefreshing && !model.isLoading ? 0 : 1)
+                                .overlay {
+                                    if model.isRefreshing, !model.isLoading {
+                                        ProgressView().controlSize(.small)
+                                    }
+                                }
+                        }
+                        .buttonStyle(SongCollectionActionStyle(iconOnly: true))
                         .accessibilityLabel("刷新").help("刷新")
                         .disabled(model.isRefreshing || account.authenticatedAccountID == nil)
-                    if model.isRefreshing, !model.isLoading {
-                        ProgressView().controlSize(.small)
+                    } tertiary: {
+                        Color.clear
+                    } search: {
+                        Color.clear
                     }
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
-                .padding(.top, 12)
-
+                .padding(.top, 16)
+            }
+        } rows: { layout in
+            TrackListView(tracks: displayed, style: .full, source: .cloud, context: .cloud, layout: layout)
+                .padding(.horizontal, Theme.Layout.contentInset - 10)
+        } footer: {
+            VStack(alignment: .leading, spacing: 14) {
                 if model.isLoading {
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: 300)
@@ -162,8 +188,7 @@ struct CloudView: View {
                     ErrorStateView(message: message) { Task { await model.load(force: true) } }
                         .frame(minHeight: 300)
                 } else if displayed.isEmpty {
-                    EmptyStateView(icon: "icloud", title: "云盘还没有歌曲",
-                                   subtitle: "在网易云音乐客户端上传的歌曲会出现在这里")
+                    EmptyStateView(icon: "icloud", title: "云盘还没有歌曲")
                         .frame(minHeight: 300)
                 }
                 if let message = model.errorMessage, model.snapshot != nil {
@@ -175,12 +200,8 @@ struct CloudView: View {
                     .font(.system(size: 12))
                     .padding(.horizontal, Theme.Layout.contentInset)
                 }
+                PlayerClearanceSpacer()
             }
-        } rows: { layout in
-            TrackListView(tracks: displayed, style: .compact, source: .cloud, context: .cloud, layout: layout)
-                .padding(.horizontal, Theme.Layout.contentInset - 10)
-        } footer: {
-            PlayerClearanceSpacer()
         }
         .navigationTitle("音乐云盘")
         .task(id: account.socialSession) { await model.load() }
@@ -188,6 +209,13 @@ struct CloudView: View {
 
     private var tracks: [Track] {
         model.loadedScope == account.offlineScope ? model.tracks : []
+    }
+
+    private func playCollection() -> Bool {
+        let tracks = self.tracks
+        guard !tracks.isEmpty else { return false }
+        player.play(tracks: tracks, source: .cloud, context: .cloud)
+        return true
     }
 
     private var sizeInfo: String? {

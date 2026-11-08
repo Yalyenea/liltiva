@@ -729,3 +729,14 @@
 "无法定位播放位置，请重试" = "Could not locate the playback position. Try again.";
 
 "无法解码这段音频，请重试" = "Could not decode this audio segment. Try again.";
+
+"更新于 %@" = "Updated %@";
+"播放记录范围" = "Playback history range";
+
+"播放顺序：%@" = "Play Order: %@";
+"正在开启心动模式" = "Starting Heartbeat Mode";
+"登录后可开启心动模式" = "Log in to use Heartbeat Mode";
+"喜欢的音乐尚未载入，请稍后重试" = "Liked songs are still loading. Try again shortly.";
+"心动模式暂时不可用，请稍后重试" = "Heartbeat Mode is unavailable. Try again shortly.";
+
+"播放当前歌单" = "Play Current Playlist";

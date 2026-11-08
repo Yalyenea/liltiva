@@ -11,6 +11,7 @@ struct TrackTable: NSViewRepresentable {
     var headerHeight: CGFloat? = nil
     var footerHeight: CGFloat? = nil
     var rowHeight: CGFloat = TrackRowStyle.full.desktopRowHeight + 1
+    var playCollection: (() -> Bool)? = nil
     let row: (Int) -> AnyView
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -62,6 +63,11 @@ struct TrackTable: NSViewRepresentable {
             table.moveSelection = { [weak self] forward in self?.moveSelection(forward: forward) ?? false }
             table.activateSelection = { [weak self] in self?.activateSelection() ?? false }
             table.focusSearch = { [weak self] in self?.focusSearch() ?? false }
+            // Keep collection playback on the table so it survives an offscreen header host.
+            table.playCollection = { [weak self] in
+                guard let self, self.isContentVisible else { return false }
+                return self.content?.playCollection?() == true
+            }
             table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
             table.autoresizingMask = [.width]
             table.dataSource = self
@@ -280,6 +286,7 @@ struct TrackTable: NSViewRepresentable {
         var moveSelection: ((Bool) -> Bool)?
         var activateSelection: (() -> Bool)?
         var focusSearch: (() -> Bool)?
+        var playCollection: (() -> Bool)?
 
         override func prepareContent(in rect: NSRect) {
             // Each row owns a SwiftUI graph. Bound AppKit's growing idle

@@ -108,7 +108,7 @@ public enum ShortcutAction: String, Codable, CaseIterable, Identifiable, Hashabl
     case volumeDown
     case searchPlaylist, searchLibrary
     case toggleNowPlaying, toggleMute, seekBackward, seekForward, toggleDesktopLyrics
-    case selectPreviousRow, selectNextRow, playSelectedRow
+    case selectPreviousRow, selectNextRow, playSelectedRow, playCurrentPlaylist
 
     public var id: String { rawValue }
 
@@ -135,6 +135,7 @@ public enum ShortcutAction: String, Codable, CaseIterable, Identifiable, Hashabl
         case .selectPreviousRow: return String(localized: "选择上一首歌曲")
         case .selectNextRow: return String(localized: "选择下一首歌曲")
         case .playSelectedRow: return String(localized: "播放选中歌曲")
+        case .playCurrentPlaylist: return String(localized: "播放当前歌单")
         }
     }
 
@@ -162,6 +163,7 @@ public enum ShortcutAction: String, Codable, CaseIterable, Identifiable, Hashabl
         case .selectPreviousRow: return UserShortcut(key: "\u{F700}", modifiers: [])
         case .selectNextRow: return UserShortcut(key: "\u{F701}", modifiers: [])
         case .playSelectedRow: return UserShortcut(key: "\r", modifiers: [])
+        case .playCurrentPlaylist: return UserShortcut(key: "\r", modifiers: .command)
         }
     }
 }
@@ -348,14 +350,15 @@ final class ShortcutManager: ObservableObject {
             player.showNowPlaying = false
             NotificationCenter.default.post(name: .focusLibrarySearch, object: window)
             return true
-        case .searchPlaylist, .selectPreviousRow, .selectNextRow, .playSelectedRow:
-            guard !player.showNowPlaying, window?.attachedSheet == nil,
+        case .searchPlaylist, .selectPreviousRow, .selectNextRow, .playSelectedRow, .playCurrentPlaylist:
+            guard !player.showNowPlaying, !PopupPresentation.isPresented, window?.attachedSheet == nil,
                   let table = window?.contentView?.descendant(of: TrackTable.SongTable.self,
                       matching: { !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty }) else { return false }
             switch action {
             case .searchPlaylist: return table.focusSearch?() == true
             case .selectPreviousRow: return table.moveSelection?(false) == true
             case .selectNextRow: return table.moveSelection?(true) == true
+            case .playCurrentPlaylist: return table.playCollection?() == true
             default: return table.activateSelection?() == true
             }
         default: break
@@ -397,7 +400,7 @@ final class ShortcutManager: ObservableObject {
                 player.seek(to: min(player.duration, max(0, player.progress + (action == .seekForward ? 5 : -5))))
             case .toggleDesktopLyrics:
                 SettingsManager.shared.showDesktopLyrics.toggle()
-            case .searchLibrary, .searchPlaylist, .selectPreviousRow, .selectNextRow, .playSelectedRow:
+            case .searchLibrary, .searchPlaylist, .selectPreviousRow, .selectNextRow, .playSelectedRow, .playCurrentPlaylist:
                 break // Contextual actions are delivered synchronously above.
             }
         }

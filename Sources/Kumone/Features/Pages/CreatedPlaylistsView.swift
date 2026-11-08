@@ -8,18 +8,27 @@ struct CreatedPlaylistsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack {
-                    Spacer()
-                    Button {
-                        showNewPlaylist = true
-                    } label: {
-                        Label("新建歌单", systemImage: "plus")
+            VStack(alignment: .leading, spacing: 14) {
+                SongCollectionPageHeading(title: String(localized: "我的歌单"), systemImage: "music.note.list") {
+                    EmptyView()
+                } actions: {
+                    SongCollectionActionRow {
+                        Button {
+                            showNewPlaylist = true
+                        } label: {
+                            Label("新建歌单", systemImage: "plus")
+                        }
+                        .buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
+                    } secondary: {
+                        Color.clear
+                    } tertiary: {
+                        Color.clear
+                    } search: {
+                        Color.clear
                     }
-                    .controlSize(.small)
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
-                .padding(.top, 12)
+                .padding(.top, 16)
 
                 if account.createdPlaylists.isEmpty {
                     EmptyStateView(icon: "music.note.list", title: "还没有创建歌单")

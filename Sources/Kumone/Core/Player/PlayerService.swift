@@ -157,7 +157,13 @@ final class PlayerService: ObservableObject {
         set { clock.progress = newValue }
     }
     @Published var repeatMode: RepeatMode = .all {
-        didSet { UserDefaults.standard.set(repeatMode.rawValue, forKey: "player.repeat") }
+        didSet {
+            // The media controls can set repetition directly. Their explicit
+            // selection must also clear the heartbeat indicator.
+            if isStartingHeartbeat { cancelContextPlayback() }
+            if repeatMode != .all { isHeartbeatMode = false }
+            UserDefaults.standard.set(repeatMode.rawValue, forKey: "player.repeat")
+        }
     }
 
     @Published private(set) var queueOrder: QueueOrder = .listed
@@ -183,6 +189,10 @@ final class PlayerService: ObservableObject {
     }
 
     @Published private(set) var isFMMode = false
+    /// Describes this queue, independently of the history of visited contexts.
+    @Published private(set) var isHeartbeatMode = false
+    @Published private(set) var isStartingHeartbeat = false
+    private var contextPlayGeneration = 0
     @Published private(set) var fmUpcoming: [Track] = []
     /// Where playback was most recently started from, newest first —
     /// surfaced as "Recently Played" in the Dock menu.
@@ -391,8 +401,17 @@ final class PlayerService: ObservableObject {
     func play(tracks: [Track], source: PlaySource, startAt track: Track? = nil,
               context: PlayContext? = nil) {
         guard !tracks.isEmpty else { return }
+        cancelContextPlayback()
         if let context { recordRecent(context) }
         isFMMode = false
+        isHeartbeatMode = context?.kind == .heartbeat
+        if isHeartbeatMode {
+            // The recommendation service already orders this queue; shuffle
+            // and repeat-one would obscure the mode the listener selected.
+            queueOrder = .listed
+            shuffledQueue = []
+            repeatMode = .all
+        }
         // FM disables repetition; a regular queue must restore its visible mode.
         repeatMode = playbackMode.repeatMode
         queue = tracks
@@ -415,6 +434,7 @@ final class PlayerService: ObservableObject {
     }
 
     func playTrack(_ track: Track) {
+        cancelContextPlayback()
         if let idx = activeQueue.firstIndex(where: { $0.id == track.id }) {
             currentIndex = idx
             startPlaying(track)
@@ -435,6 +455,7 @@ final class PlayerService: ObservableObject {
     }
 
     func togglePlayPause() {
+        cancelContextPlayback()
         guard let track = currentTrack else { return }
         if isPlaying {
             pause()
@@ -646,6 +667,7 @@ final class PlayerService: ObservableObject {
     }
 
     func pause() {
+        cancelContextPlayback()
         engine.pause()
         enginePaused = true
         isPlaying = false
@@ -658,6 +680,7 @@ final class PlayerService: ObservableObject {
     }
 
     func previous() {
+        cancelContextPlayback()
         if isFMMode { return }
         if progress > 4 || activeQueue.isEmpty {
             seek(to: 0)
@@ -727,7 +750,10 @@ final class PlayerService: ObservableObject {
     }
 
     func setQueueOrder(_ order: QueueOrder) {
-        guard !isFMMode, queueOrder != order else { return }
+        guard !isFMMode else { return }
+        cancelContextPlayback()
+        isHeartbeatMode = false
+        guard queueOrder != order else { return }
         let current = currentTrack
         queueOrder = order
         switch order {
@@ -755,6 +781,8 @@ final class PlayerService: ObservableObject {
 
     func setPlaybackMode(_ next: PlaybackMode) {
         guard !isFMMode else { return }
+        cancelContextPlayback()
+        isHeartbeatMode = false
         repeatMode = next.repeatMode
         if queueOrder != next.queueOrder {
             // This also persists and refreshes prefetch using the new repeat
@@ -768,6 +796,7 @@ final class PlayerService: ObservableObject {
 
     /// Jump to a track in the upcoming list (queue panel click).
     func jumpTo(_ track: Track) {
+        cancelContextPlayback()
         if let nextIdx = playNextList.firstIndex(where: { $0.id == track.id }) {
             playNextList.removeSubrange(0...nextIdx)
             startPlaying(track)
@@ -798,6 +827,7 @@ final class PlayerService: ObservableObject {
     /// the listener clicked rather than its first occurrence.
     func jumpToUpcoming(at index: Int, matching trackID: Int) {
         guard let selected = upcomingCandidate(at: index, matching: trackID) else { return }
+        cancelContextPlayback()
         switch selected.origin {
         case .inserted(let offset):
             playNextList.removeSubrange(0...offset)
@@ -843,7 +873,9 @@ final class PlayerService: ObservableObject {
     // MARK: - Personal FM
 
     func startFM() {
+        cancelContextPlayback()
         guard !isFMMode || !isPlaying else { return }
+        isHeartbeatMode = false
         recordRecent(.fm)
         isFMMode = true
         queueOrder = .listed
@@ -853,30 +885,45 @@ final class PlayerService: ObservableObject {
         playNextList = []
         currentIndex = -1
         source = .none
-        Task { await fmAdvance() }
+        Task { [generation = contextPlayGeneration] in await fmAdvance(generation: generation) }
     }
 
     func fmNext() {
+        cancelContextPlayback()
         guard isFMMode else { return }
-        Task { await fmAdvance() }
+        Task { [generation = contextPlayGeneration] in await fmAdvance(generation: generation) }
     }
 
     func fmTrash() {
+        cancelContextPlayback()
         guard isFMMode, let track = currentTrack else { return }
-        Task {
-            await fmAdvance()
+        Task { [generation = contextPlayGeneration] in
+            await fmAdvance(generation: generation)
+            guard isFMMode, generation == contextPlayGeneration else { return }
             try? await NeteaseAPI.fmTrash(id: track.id)
         }
     }
 
-    private func fmAdvance() async {
+    private func fmAdvance(generation: Int) async {
+        let scope = AccountStore.shared.offlineScope
+        let session = NeteaseClient.shared.authenticationFingerprint
+        func isCurrent() -> Bool {
+            !Task.isCancelled && isFMMode && generation == contextPlayGeneration
+                && scope == AccountStore.shared.offlineScope
+                && session == NeteaseClient.shared.authenticationFingerprint
+        }
+        guard isCurrent() else { return }
         if usesOfflineQueue {
             advanceOffline()
             return
         }
         if fmUpcoming.isEmpty {
             for attempt in 0..<3 {
-                if let tracks = try? await NeteaseAPI.personalFM(), !tracks.isEmpty {
+                let tracks = try? await NeteaseAPI.personalFM()
+                // A newer playback choice owns the queue even if this
+                // network request finishes successfully after that choice.
+                guard isCurrent() else { return }
+                if let tracks, !tracks.isEmpty {
                     fmUpcoming = tracks
                     break
                 }
@@ -885,14 +932,16 @@ final class PlayerService: ObservableObject {
                     return
                 }
                 try? await Task.sleep(for: .seconds(1))
+                guard isCurrent() else { return }
             }
         }
-        guard !fmUpcoming.isEmpty else { return }
+        guard isCurrent(), !fmUpcoming.isEmpty else { return }
         let track = fmUpcoming.removeFirst()
         pendingAutoAdvance = true
         startPlaying(track)
         if fmUpcoming.count < 1 {
             if let more = try? await NeteaseAPI.personalFM() {
+                guard isCurrent() else { return }
                 fmUpcoming.append(contentsOf: more)
             }
         }
@@ -901,13 +950,16 @@ final class PlayerService: ObservableObject {
     // MARK: - Advancing
 
     private func advanceToNext(userInitiated: Bool) {
+        // Automatic advances keep a pending recommendation request alive;
+        // an explicit skip or immediate insertion supersedes that request.
+        if userInitiated { cancelContextPlayback() }
         if usesOfflineQueue, !nextCandidates().isEmpty {
             pendingAutoAdvance = !userInitiated
             advanceOffline()
             return
         }
         if isFMMode {
-            Task { await fmAdvance() }
+            Task { [generation = contextPlayGeneration] in await fmAdvance(generation: generation) }
             return
         }
         if !playNextList.isEmpty {
@@ -1721,16 +1773,37 @@ final class PlayerService: ObservableObject {
 
     /// Reloads a place from the recents list and starts playing it again.
     func play(context: PlayContext) {
+        guard context.kind != .heartbeat || !isStartingHeartbeat else { return }
         // Personal FM is a stream, not a fixed list — restart it in place.
         guard context.kind != .fm else { return startFM() }
+        cancelContextPlayback()
+        let generation = contextPlayGeneration
+        isStartingHeartbeat = context.kind == .heartbeat
         Task {
+            defer {
+                if generation == contextPlayGeneration { isStartingHeartbeat = false }
+            }
             do {
                 guard let resolved = try await resolve(context) else { return }
+                // Resolving may outlive another playback choice or an account
+                // change. Only the most recent request may replace the queue.
+                guard generation == contextPlayGeneration else { return }
                 play(tracks: resolved.tracks, source: resolved.source, context: context)
+                if context.kind == .heartbeat {
+                    ToastCenter.shared.show(String(localized: "已开启心动模式"))
+                }
+            } catch is CancellationError {
+                // Account changes deliberately discard the old response.
             } catch {
+                guard generation == contextPlayGeneration else { return }
                 ToastCenter.shared.show(error.localizedDescription)
             }
         }
+    }
+
+    private func cancelContextPlayback() {
+        contextPlayGeneration += 1
+        isStartingHeartbeat = false
     }
 
     func resolve(_ context: PlayContext) async throws -> (tracks: [Track], source: PlaySource)? {
@@ -1764,10 +1837,20 @@ final class PlayerService: ObservableObject {
             guard let uid = AccountStore.shared.profile?.userId else { return nil }
             return (try await NeteaseAPI.cachedPlayRecords(uid: uid, week: false).map(\.song), .none)
         case .heartbeat:
-            // Regenerated from a fresh seed, the same way the Home card does it.
-            guard let liked = AccountStore.shared.likedSongsPlaylist,
-                  let seed = AccountStore.shared.likedTrackIDs.randomElement() else { return nil }
+            let account = AccountStore.shared
+            guard account.authenticatedAccountID != nil else {
+                throw NeteaseAPIError.business(code: 0, message: String(localized: "登录后可开启心动模式"))
+            }
+            guard let liked = account.likedSongsPlaylist else {
+                throw NeteaseAPIError.business(code: 0, message: String(localized: "喜欢的音乐尚未载入，请稍后重试"))
+            }
+            guard let seed = account.likedTrackIDs.randomElement() else {
+                throw NeteaseAPIError.business(code: 0, message: String(localized: "先收藏一些喜欢的歌曲吧"))
+            }
             let tracks = try await NeteaseAPI.intelligenceList(songID: seed, playlistID: liked.id)
+            guard !tracks.isEmpty else {
+                throw NeteaseAPIError.business(code: 0, message: String(localized: "心动模式暂时不可用，请稍后重试"))
+            }
             return (tracks, .playlist(liked.id))
         case .playlist:
             let response = try await NeteaseAPI.playlistDetail(id: context.id)
@@ -1801,6 +1884,8 @@ final class PlayerService: ObservableObject {
     }
 
     private func applyPlaybackSession(_ session: PlaybackSession) {
+        cancelContextPlayback()
+        isHeartbeatMode = false
         queue = session.queue
         shuffledQueue = session.shuffled ? session.orderedQueue : []
         if session.shuffled {
@@ -1828,6 +1913,8 @@ final class PlayerService: ObservableObject {
     func checkpointPlayback() { persistState() }
 
     func suspendForAccountChange() {
+        cancelContextPlayback()
+        isHeartbeatMode = false
         resetSoundEffect()
         resolveGeneration += 1
         resolveTask?.cancel()

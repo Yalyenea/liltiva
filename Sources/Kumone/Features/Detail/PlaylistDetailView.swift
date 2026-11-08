@@ -11,7 +11,6 @@ struct PlaylistDetailView: View {
     // This page only sends playback commands; individual rows observe playback.
     private let player = PlayerService.shared
     @EnvironmentObject private var account: AccountStore
-    @State private var showFullDescription = false
 
     init(playlistID: Int, isLikedList: Bool = false, recommendationContext: RecommendationContext? = nil) {
         self.playlistID = playlistID
@@ -21,14 +20,13 @@ struct PlaylistDetailView: View {
     }
 
     private var isOwnPlaylist: Bool {
-        model.detail?.creator?.userId == account.profile?.userId
+        guard let userID = account.authenticatedAccountID else { return false }
+        return model.detail?.creator?.userId == userID
     }
 
-
-
-
-
-
+    private var isLikedPlaylist: Bool {
+        isLikedList || account.likedSongsPlaylist?.id == playlistID
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -63,12 +61,14 @@ struct PlaylistDetailView: View {
                     header: AnyView(regularHeader(detail)
                         .padding(.horizontal, Theme.Layout.contentInset)
                         .padding(.top, 16)
-                        .padding(.bottom, 20)),
+                        .padding(.bottom, 14)),
                     footer: AnyView(VStack(spacing: 20) {
                         playlistStatus(detail)
                         PlayerClearanceSpacer()
                     }.padding(.top, 20)),
-                    footerHeight: desktopFooterHeight(detail)
+                    headerHeight: 142,
+                    footerHeight: desktopFooterHeight(detail),
+                    playCollection: { playCollection(detail) }
                 ) { index in
                     AnyView(trackList(tracks, layout: .singleRow(index))
                         .padding(.horizontal, Theme.Layout.contentInset - 10))
@@ -78,7 +78,8 @@ struct PlaylistDetailView: View {
             }
         }
         .clipped()
-        .navigationTitle(model.detail?.name ?? String(localized: "歌单"))
+        .navigationTitle(isLikedPlaylist ? String(localized: "我喜欢的音乐")
+                         : model.detail?.name ?? String(localized: "歌单"))
     }
 
     private func desktopFooterHeight(_ detail: PlaylistDetail) -> CGFloat {
@@ -107,27 +108,24 @@ struct PlaylistDetailView: View {
     private var playlistContents: some View {
         if model.loadedScope == account.offlineScope, let detail = model.detail {
             let filteredTracks = model.filteredTracks
-
-
-                    regularHeader(detail)
-                        .padding(.horizontal, Theme.Layout.contentInset)
-                        .padding(.top, 16)
-
-
-
-
+            regularHeader(detail)
+                .padding(.horizontal, Theme.Layout.contentInset)
+                .padding(.top, 16)
+                .padding(.bottom, 14)
             trackList(filteredTracks)
                 .padding(.horizontal, Theme.Layout.contentInset - 10)
 
             playlistStatus(detail)
         } else if model.isLoading {
-            loadingHeader
+            pendingHeader
         } else if let message = model.errorMessage {
+            pendingHeader
             ErrorStateView(message: message) {
                 Task { await loadPlaylist() }
             }
             .frame(minHeight: 400)
         } else {
+            pendingHeader
             EmptyStateView(icon: "music.note.list", title: "联网后载入歌曲")
                 .frame(minHeight: 400)
         }
@@ -157,132 +155,77 @@ struct PlaylistDetailView: View {
 
     }
 
-    // MARK: - Compact (Mobile) Header
-
-
-
     // MARK: - Header
 
     private func regularHeader(_ detail: PlaylistDetail) -> some View {
-        AdaptiveStack(horizontalMinimum: 620, spacing: 20) {
-            CachedAsyncImage(url: detail.coverImgUrl?.resizedImageURL(512))
-                .frame(width: 160, height: 160)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text(isLikedList ? String(localized: "我喜欢的音乐") : String(localized: "歌单"))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                Text(detail.name)
-                    .font(.title.weight(.bold))
-                    .lineLimit(2)
-
-                if let creator = detail.creator {
-                    HStack(spacing: 6) {
-                        CachedAsyncImage(url: creator.avatarUrl?.resizedImageURL(48), animated: false)
-                            .frame(width: 18, height: 18)
-                            .clipShape(Circle())
-                        Text(creator.nickname)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
+        SongCollectionHeader(title: isLikedPlaylist ? String(localized: "我喜欢的音乐") : detail.name) {
+            if isLikedPlaylist {
+                ZStack {
+                    Theme.accent.opacity(0.1)
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 42, weight: .regular))
+                        .foregroundStyle(Theme.accent)
                 }
-
-                Text("\(detail.trackCount) 首 · \(Formatters.playCount(detail.playCount)) 次播放 · 更新于 \(Formatters.date(fromMS: detail.updateTime))")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.tertiary)
-
-                if let description = detail.description, !description.isEmpty {
-                    Button {
-                        showFullDescription = true
-                    } label: {
-                        Text(description.replacingOccurrences(of: "\n", with: " "))
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                    }
-                    .buttonStyle(.plain)
-                    .popover(isPresented: $showFullDescription, arrowEdge: .bottom) {
-                        ScrollView {
-                            Text(description)
-                                .font(.system(size: 13))
-                                .padding(16)
-                                .frame(idealWidth: 320, maxWidth: 360, alignment: .leading)
-                        }
-                        .frame(maxHeight: 400)
-                        .popupSurface()
-                    }
-                }
-
-                actionRow(detail)
+                .accessibilityHidden(true)
+            } else {
+                CachedAsyncImage(url: detail.coverImgUrl?.resizedImageURL(384))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        } metadata: {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("\(detail.trackCount) 首")
+                    .monospacedDigit()
+                    .frame(width: 72, alignment: .leading)
+                Text("更新于 \(Formatters.date(fromMS: detail.updateTime))")
+                    .monospacedDigit()
+                    .lineLimit(1)
+                if !isLikedPlaylist, !isOwnPlaylist, let creator = detail.creator {
+                    Text(creator.nickname)
+                        .lineLimit(1)
+                }
+            }
+        } summary: {
+            Color.clear
+        } actions: {
+            actionRow(detail)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func actionRow(_ detail: PlaylistDetail) -> some View {
-        AdaptiveStack(horizontalMinimum: 540, spacing: 12) {
-            HStack(spacing: 10) {
-                Button {
-                    player.play(
-                        tracks: playable, source: .playlist(playlistID),
-                        context: .playlist(id: playlistID, name: detail.name))
-                } label: {
-                    Label("播放全部", systemImage: "play.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 8)
-                        .background(Theme.accentGradient, in: Capsule())
-                }
-                .buttonStyle(.pressable)
-                .disabled(playable.isEmpty)
-
-                if isLikedList {
-                    Button {
-                        startHeartbeat()
-                    } label: {
-                        Label("心动模式", systemImage: "heart.circle")
-                            .font(.system(size: 13, weight: .medium))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(.primary.opacity(0.06), in: Capsule())
-                    }
-                    .buttonStyle(.pressable)
-                } else if !isOwnPlaylist, account.isLoggedIn {
-                    Button {
-                        toggleSubscribe(detail)
-                    } label: {
-                        Label(
-                            detail.subscribed ? String(localized: "已收藏") : String(localized: "收藏"),
-                            systemImage: detail.subscribed ? "checkmark" : "plus"
-                        )
-                        .font(.system(size: 13, weight: .medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(.primary.opacity(0.06), in: Capsule())
-                    }
-                    .buttonStyle(.pressable)
-                }
-
-                downloadButton(detail)
+        SongCollectionActionRow {
+            Button {
+                _ = playCollection(detail)
+            } label: {
+                Label("播放全部", systemImage: "play.fill")
             }
-
+            .buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
+            .collectionPlaybackHint()
+            .disabled(playable.isEmpty)
+        } secondary: {
+            downloadButton(detail)
+        } tertiary: {
+            if !isLikedPlaylist, !isOwnPlaylist, account.isLoggedIn {
+                Button {
+                    toggleSubscribe(detail)
+                } label: {
+                    Image(systemName: detail.subscribed ? "checkmark" : "plus")
+                }
+                .buttonStyle(SongCollectionActionStyle(iconOnly: true))
+                .accessibilityLabel(detail.subscribed ? String(localized: "已收藏") : String(localized: "收藏"))
+                .help(detail.subscribed ? String(localized: "已收藏") : String(localized: "收藏"))
+            } else {
+                Color.clear
+            }
+        } search: {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 ShortcutSearchField(text: $model.filter, placeholder: String(localized: "搜索歌单内歌曲"),
                                     isPlaylistSearch: true)
-                    .frame(minWidth: 100)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(.primary.opacity(0.05), in: Capsule())
-            .frame(maxWidth: 240, alignment: .leading)
+            .frame(width: 180, height: 32)
+            .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
 
@@ -295,21 +238,12 @@ struct PlaylistDetailView: View {
         }
     }
 
-    private func startHeartbeat() {
-        Task {
-            guard let seed = playable.randomElement() else { return }
-            do {
-                let tracks = try await NeteaseAPI.intelligenceList(songID: seed.id, playlistID: playlistID)
-                guard !tracks.isEmpty else {
-                    ToastCenter.shared.show(String(localized: "心动模式暂时不可用"))
-                    return
-                }
-                player.play(tracks: tracks, source: .playlist(playlistID), context: .heartbeat)
-                ToastCenter.shared.show(String(localized: "已开启心动模式"))
-            } catch {
-                ToastCenter.shared.show(error.localizedDescription)
-            }
-        }
+    private func playCollection(_ detail: PlaylistDetail) -> Bool {
+        let tracks = playable
+        guard !tracks.isEmpty else { return false }
+        player.play(tracks: tracks, source: .playlist(playlistID),
+                    context: .playlist(id: playlistID, name: detail.name))
+        return true
     }
 
     private func toggleSubscribe(_ detail: PlaylistDetail) {
@@ -326,23 +260,47 @@ struct PlaylistDetailView: View {
 
     private func downloadButton(_ detail: PlaylistDetail, compact: Bool = false) -> some View {
         DownloadCollectionButton(tracks: model.tracks, owner: "playlist:\(playlistID)", name: detail.name,
-                                 enabled: model.canDownloadAll, compact: compact)
+                                 enabled: model.canDownloadAll, compact: compact, usesCollectionStyle: true)
             .accessibilityHint("等待歌单完整加载后下载全部歌曲")
     }
 
-    private var loadingHeader: some View {
-        AdaptiveStack(horizontalMinimum: 620, spacing: 20) {
-            SkeletonView(cornerRadius: Theme.Radius.large)
-                .frame(width: 160, height: 160)
-
-            VStack(alignment: .leading, spacing: 10) {
-                SkeletonView(cornerRadius: 4).frame(width: 80, height: 14)
-                SkeletonView(cornerRadius: 4).frame(maxWidth: 220, minHeight: 14, maxHeight: 14)
-                SkeletonView(cornerRadius: 4).frame(width: 120, height: 14)
+    private var pendingHeader: some View {
+        SongCollectionHeader(title: isLikedPlaylist ? String(localized: "我喜欢的音乐")
+                             : account.userPlaylists.first { $0.id == playlistID }?.name ?? String(localized: "歌单")) {
+            if model.isLoading {
+                SkeletonView(cornerRadius: 10)
+            } else {
+                ZStack {
+                    Theme.accent.opacity(0.1)
+                    Image(systemName: isLikedPlaylist ? "heart.fill" : "music.note.list")
+                        .font(.system(size: 36))
+                        .foregroundStyle(Theme.accent)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        } metadata: {
+            if model.isLoading {
+                SkeletonView(cornerRadius: 4).frame(width: 200, height: 12)
+            } else {
+                Text("联网后载入歌曲")
+            }
+        } summary: {
+            Color.clear
+        } actions: {
+            SongCollectionActionRow {
+                if model.isLoading { SkeletonView(cornerRadius: 8) }
+                else { Color.clear }
+            } secondary: {
+                if model.isLoading { SkeletonView(cornerRadius: 8) }
+                else { Color.clear }
+            } tertiary: {
+                Color.clear
+            } search: {
+                if model.isLoading { SkeletonView(cornerRadius: 8) }
+                else { Color.clear }
+            }
         }
         .padding(.horizontal, Theme.Layout.contentInset)
         .padding(.top, 16)
+        .padding(.bottom, 14)
     }
 }

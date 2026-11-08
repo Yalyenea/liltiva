@@ -297,7 +297,7 @@ struct NavigationCommands: Commands {
                 .keyboardShortcut(shortcuts.shortcut(for: .searchPlaylist).menuShortcut)
                 .disabled(actions?.canSearchPlaylist != true)
             Divider()
-            ForEach([ShortcutAction.selectPreviousRow, .selectNextRow, .playSelectedRow]) { action in
+            ForEach([ShortcutAction.selectPreviousRow, .selectNextRow, .playSelectedRow, .playCurrentPlaylist]) { action in
                 Button(action.displayName) { shortcuts.executeAction(action) }
                     .keyboardShortcut(shortcuts.shortcut(for: action).menuShortcut)
                     .disabled(actions == nil)

@@ -1,0 +1,141 @@
+import SwiftUI
+
+/// Fixed rows keep every collection at the same coordinates, including pages
+/// with a short title, no description, or fewer available actions.
+struct SongCollectionHeader<Artwork: View, Metadata: View, Summary: View, Actions: View>: View {
+    let title: String
+    @ViewBuilder var artwork: () -> Artwork
+    @ViewBuilder var metadata: () -> Metadata
+    @ViewBuilder var summary: () -> Summary
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            artwork()
+                .frame(width: 112, height: 112)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title)
+                    .font(.system(size: 24, weight: .semibold))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 30)
+                    .help(title)
+                    .accessibilityIdentifier("collection-header-title")
+                metadata()
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 16)
+                    .padding(.top, 6)
+                summary()
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 20)
+                    .padding(.top, 4)
+                actions()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 32)
+                    .padding(.top, 4)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(height: 112, alignment: .top)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("song-collection-header")
+    }
+}
+
+/// Library pages share the same grid; their category controls occupy the
+/// description row instead of adding height above the first item.
+struct SongCollectionPageHeading<Summary: View, Actions: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    let systemImage: String
+    @ViewBuilder var summary: () -> Summary
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        SongCollectionHeader(title: title) {
+            ZStack {
+                Theme.accent.opacity(0.1)
+                Image(systemName: systemImage)
+                    .font(.system(size: 36, weight: .regular))
+                    .foregroundStyle(Theme.accent)
+            }
+            .accessibilityHidden(true)
+        } metadata: {
+            Text(subtitle ?? "")
+        } summary: {
+            summary()
+        } actions: {
+            actions()
+        }
+    }
+}
+
+struct SongCollectionActionStyle: ButtonStyle {
+    var prominent = false
+    var iconOnly = false
+    var width: CGFloat? = nil
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: prominent ? .semibold : .medium))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, iconOnly ? 0 : 12)
+            .frame(width: iconOnly ? 32 : width, height: 32)
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .background(prominent ? Theme.accent : Color.primary.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
+            .animation(AppAnimation.quick, value: configuration.isPressed)
+    }
+}
+
+/// Every action owns a fixed slot. Missing controls reserve the same space so
+/// switching collection types never moves another button or the search editor.
+struct SongCollectionActionRow<Primary: View, Secondary: View, Tertiary: View, Search: View>: View {
+    @ViewBuilder var primary: () -> Primary
+    @ViewBuilder var secondary: () -> Secondary
+    @ViewBuilder var tertiary: () -> Tertiary
+    @ViewBuilder var search: () -> Search
+
+    var body: some View {
+        HStack(spacing: 8) {
+            primary().frame(width: 128, height: 32, alignment: .leading)
+            secondary().frame(width: 32, height: 32)
+            tertiary().frame(width: 32, height: 32)
+            Spacer(minLength: 12)
+            search()
+                .frame(width: 180, height: 32)
+        }
+        .frame(height: 32)
+    }
+}
+
+private struct CollectionPlaybackHint: ViewModifier {
+    @ObservedObject private var shortcuts = ShortcutManager.shared
+
+    func body(content: Content) -> some View {
+        let binding = shortcuts.shortcut(for: .playCurrentPlaylist)
+        let title = String(localized: "播放当前歌单")
+        let hint = binding.key.isEmpty ? title : "\(title)  \(binding.displayString)"
+        content
+            .controlHint(hint)
+            .accessibilityHint(hint)
+    }
+}
+
+extension View {
+    func collectionPlaybackHint() -> some View {
+        modifier(CollectionPlaybackHint())
+    }
+}

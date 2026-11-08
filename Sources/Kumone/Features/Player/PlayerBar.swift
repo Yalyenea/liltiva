@@ -92,8 +92,7 @@ struct PlayerBar: View {
 
     private func transportControls(diameter: CGFloat, gap: CGFloat) -> some View {
         HStack(spacing: gap) {
-            PlaybackModeButton(mode: player.playbackMode, isFMMode: player.isFMMode,
-                               diameter: diameter) { player.cyclePlaybackMode() }
+            PlaybackModeButton(diameter: diameter)
 
             PlayerIconButton(icon: player.isFMMode ? "trash" : "backward.end.fill",
                              size: 17, diameter: diameter) {
@@ -101,23 +100,26 @@ struct PlayerBar: View {
             }
             .help(player.isFMMode ? "不喜欢，换一首" : "上一首")
             .accessibilityLabel(player.isFMMode ? "不喜欢，换一首" : "上一首")
+            .disabled(!player.hasCurrentTrack)
 
             playPauseButton
+                .disabled(!player.hasCurrentTrack)
 
             PlayerIconButton(icon: "forward.end.fill", size: 17, diameter: diameter) {
                 player.next()
             }
             .help("下一首")
             .accessibilityLabel("下一首")
+            .disabled(!player.hasCurrentTrack)
 
             PlayerIconButton(icon: "list.bullet", size: 16, diameter: diameter,
-                             isActive: player.activePanel == .queue, disabled: player.isFMMode) {
+                             isActive: player.activePanel == .queue,
+                             disabled: player.isFMMode || !player.hasCurrentTrack) {
                 player.activePanel = player.activePanel == .queue ? nil : .queue
             }
             .controlHint(String(localized: "播放队列"))
             .accessibilityLabel("播放队列")
         }
-        .disabled(!player.hasCurrentTrack)
     }
 
     private var playPauseButton: some View {
@@ -292,53 +294,67 @@ private struct AudioQualityPanel: View {
     }
 }
 
-/// Keep mode changes and their short feedback anchored to the same button.
+/// Left-click cycles the order; the native context menu offers direct selection.
 private struct PlaybackModeButton: View {
-    let mode: PlaybackMode
-    let isFMMode: Bool
     let diameter: CGFloat
-    let action: () -> Void
+    @EnvironmentObject private var player: PlayerService
+    @Environment(\.openLogin) private var openLogin
     @State private var isHovering = false
-    @State private var isShowingMode = false
-    @State private var feedbackTask: Task<Void, Never>?
+
+    private var mode: PlaybackMode { player.playbackMode }
+    private var currentTitle: String {
+        if player.isStartingHeartbeat { return String(localized: "正在开启心动模式") }
+        if player.isHeartbeatMode { return String(localized: "心动模式") }
+        if player.isFMMode { return String(localized: "私人漫游中") }
+        return mode.displayName
+    }
 
     var body: some View {
-        Button(action: action) {
+        Button { player.cyclePlaybackMode() } label: {
             Group {
-                if isFMMode || mode == .shuffled {
-                    Image(systemName: isFMMode ? "wave.3.right" : (mode == .shuffled ? "shuffle" : "wand.and.stars"))
+                if player.isHeartbeatMode || player.isStartingHeartbeat {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 16, weight: .medium))
+                } else if player.isFMMode || mode == .shuffled {
+                    Image(systemName: player.isFMMode ? "wave.3.right" : "shuffle")
                         .font(.system(size: 16, weight: .medium))
                 } else {
                     arrows.stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                 }
             }
             .frame(width: 18, height: 18)
-            .foregroundStyle(.primary)
+            .foregroundStyle(player.isHeartbeatMode ? Theme.accent : Color.primary)
             .frame(width: diameter, height: diameter)
             .background(.primary.opacity(isHovering ? 0.08 : 0),
                         in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)
+        .fixedSize()
+        .frame(width: diameter, height: diameter)
         .noFocusRing()
-        .disabled(isFMMode)
-        .opacity(isFMMode ? 0.35 : 1)
         .onHover { isHovering = $0 }
         .animation(AppAnimation.quick, value: isHovering)
-        .accessibilityLabel(isFMMode ? String(localized: "私人漫游中") : mode.displayName)
-        .controlHint(mode.displayName, isPresented: isShowingMode)
-        .onChange(of: mode) { _ in
-            feedbackTask?.cancel()
-            isShowingMode = true
-            feedbackTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(1500))
-                guard !Task.isCancelled else { return }
-                isShowingMode = false
+        .accessibilityLabel("播放顺序")
+        .accessibilityValue(currentTitle)
+        .accessibilityIdentifier("playback-order-button")
+        .controlHint(String(localized: "播放顺序：\(currentTitle)"))
+        .contextMenu {
+            ForEach(PlaybackMode.allCases, id: \.self) { mode in
+                Toggle(mode.displayName, isOn: Binding(
+                    get: { !player.isHeartbeatMode && !player.isFMMode && player.playbackMode == mode },
+                    set: { _ in player.setPlaybackMode(mode) }))
+                    .disabled(player.isFMMode)
             }
-        }
-        .onDisappear {
-            feedbackTask?.cancel()
-            isShowingMode = false
+            Divider()
+            Toggle("心动模式", isOn: Binding(
+                get: { player.isHeartbeatMode },
+                set: { _ in
+                    guard AccountStore.shared.isLoggedIn else { return openLogin() }
+                    player.play(context: .heartbeat)
+                }))
+                .disabled(player.isStartingHeartbeat)
+                .accessibilityIdentifier("heartbeat-playback-option")
         }
     }
 

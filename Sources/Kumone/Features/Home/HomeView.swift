@@ -363,7 +363,7 @@ struct HomeView: View {
                     .buttonStyle(.interactiveCard)
 
                     Button {
-                        startHeartbeatMode()
+                        player.play(context: .heartbeat)
                     } label: {
                         FeatureCard(
                             title: "心动模式",
@@ -378,28 +378,6 @@ struct HomeView: View {
             .padding(.vertical, 6)
         }
         .compatScrollClipDisabled()
-    }
-
-    private func startHeartbeatMode() {
-        guard let likedList = account.likedSongsPlaylist else { return }
-        Task {
-            guard let seed = account.likedTrackIDs.randomElement() else {
-                ToastCenter.shared.show(String(localized: "先收藏一些喜欢的歌曲吧"))
-                return
-            }
-            do {
-                let tracks = try await NeteaseAPI.intelligenceList(songID: seed, playlistID: likedList.id)
-                guard !tracks.isEmpty else {
-                    ToastCenter.shared.show(String(localized: "心动模式暂时不可用"))
-                    return
-                }
-                player.play(tracks: tracks, source: .playlist(likedList.id),
-                            context: .heartbeat)
-                ToastCenter.shared.show(String(localized: "已开启心动模式"))
-            } catch {
-                ToastCenter.shared.show(error.localizedDescription)
-            }
-        }
     }
 
     // MARK: - Cards

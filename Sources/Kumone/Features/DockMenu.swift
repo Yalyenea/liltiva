@@ -30,7 +30,7 @@ final class DockMenu: NSObject, NSMenuDelegate {
             action: #selector(previous), enabled: player.hasCurrentTrack)
         menu.addItem(.separator())
 
-        let modeItem = NSMenuItem(title: String(localized: "播放模式"),
+        let modeItem = NSMenuItem(title: String(localized: "播放顺序"),
                                   action: nil, keyEquivalent: "")
         let modeMenu = NSMenu()
         modeMenu.autoenablesItems = false
@@ -38,8 +38,12 @@ final class DockMenu: NSObject, NSMenuDelegate {
             let item = add(to: modeMenu, title: mode.displayName,
                            action: #selector(setPlaybackMode(_:)), enabled: !player.isFMMode)
             item.representedObject = mode.rawValue
-            item.state = player.playbackMode == mode ? .on : .off
+            item.state = !player.isHeartbeatMode && !player.isFMMode && player.playbackMode == mode ? .on : .off
         }
+        modeMenu.addItem(.separator())
+        let heartbeat = add(to: modeMenu, title: String(localized: "心动模式"),
+                            action: #selector(startHeartbeat), enabled: !player.isStartingHeartbeat)
+        heartbeat.state = player.isHeartbeatMode ? .on : .off
         modeItem.submenu = modeMenu
         menu.addItem(modeItem)
 
@@ -75,6 +79,7 @@ final class DockMenu: NSObject, NSMenuDelegate {
     @objc private func togglePlayPause() { player.togglePlayPause() }
     @objc private func next() { player.next() }
     @objc private func previous() { player.previous() }
+    @objc private func startHeartbeat() { player.play(context: .heartbeat) }
     @objc private func setPlaybackMode(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let mode = PlaybackMode(rawValue: raw) else { return }

@@ -16,8 +16,8 @@ struct CollectionsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 14) {
+                SongCollectionPageHeading(title: String(localized: "我的收藏"), systemImage: "star") {
                     Picker("收藏分类", selection: $tab) {
                         ForEach(Tab.allCases) { tab in
                             Text(LocalizedStringKey(tab.rawValue)).tag(tab)
@@ -25,20 +25,32 @@ struct CollectionsView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 216)
-                    if account.isRefreshingSublists {
-                        ProgressView().controlSize(.small)
+                    .frame(width: 216, height: 20)
+                } actions: {
+                    SongCollectionActionRow {
+                        Color.clear
+                    } secondary: {
+                        Button { Task { await account.refreshSublists(force: true) } } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .opacity(account.isRefreshingSublists ? 0 : 1)
+                                .overlay {
+                                    if account.isRefreshingSublists {
+                                        ProgressView().controlSize(.small)
+                                    }
+                                }
+                        }
+                        .buttonStyle(SongCollectionActionStyle(iconOnly: true))
+                        .accessibilityLabel("刷新")
+                        .help("刷新")
+                        .disabled(account.isRefreshingSublists)
+                    } tertiary: {
+                        Color.clear
+                    } search: {
+                        Color.clear
                     }
-                    Spacer()
-                    Button { Task { await account.refreshSublists(force: true) } } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .accessibilityLabel("刷新")
-                    .help("刷新")
-                    .disabled(account.isRefreshingSublists)
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
-                .padding(.top, 12)
+                .padding(.top, 16)
 
                 if tab != .playlists, let error = account.sublistsError {
                     HStack(spacing: 8) {

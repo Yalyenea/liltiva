@@ -49,9 +49,8 @@ struct TrackRow: View {
          onRecommendationReduced: ((Track) -> Void)? = nil, onPlay: @escaping () -> Void) {
         self.track = track
         self.index = index
-        // Size the entire column for the longest ordinal, so four-digit
-        // entries neither wrap nor shift the artwork relative to earlier rows.
-        self.numberColumnWidth = max(28, CGFloat(String(totalCount).count) * 8 + 4)
+        // Reserve five digits on every page so collection size cannot shift columns.
+        self.numberColumnWidth = 44
         self.style = style
         self.playability = playability
         self.trailingText = trailingText
@@ -78,8 +77,9 @@ struct TrackRow: View {
                     artwork
                 }
 
+                // Badges must not change the song and artist baselines.
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(track.name)
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(isCurrent ? Theme.accent : .primary)
@@ -93,10 +93,31 @@ struct TrackRow: View {
                         if track.fee == 1 {
                             VIPBadge()
                         }
+                        if let reason = playability.reason, !isOffline, geometry.size.width >= 520 {
+                            Text(reason)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 4))
+                        }
                     }
-                    artistLinks
+                    .frame(height: 18, alignment: .topLeading)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        artistLinks
+                        if let trailingText, geometry.size.width >= 440 {
+                            Text(trailingText)
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(height: 16, alignment: .topLeading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                // All variable metadata stays in this flexible column; album and
+                // playback controls retain the same positions for every track.
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                 // Keep the song and its actions readable before showing secondary columns.
                 if style == .full, geometry.size.width >= 620 {
@@ -105,35 +126,22 @@ struct TrackRow: View {
                             openDestination(.album(track.album.id))
                         } label: {
                             Text(track.album.name)
-                                .font(.system(size: 12))
+                                .font(.system(size: 13))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("打开专辑：\(track.album.name)")
-                        .frame(maxWidth: 220, alignment: .leading)
+                        .frame(width: 220, height: 18, alignment: .topLeading)
+                        .frame(height: 36, alignment: .top)
                     } else {
                         Text(track.album.name)
-                            .font(.system(size: 12))
+                            .font(.system(size: 13))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                            .frame(maxWidth: 220, alignment: .leading)
+                            .frame(width: 220, height: 18, alignment: .topLeading)
+                            .frame(height: 36, alignment: .top)
                     }
-                }
-
-                if let reason = playability.reason, !isOffline, geometry.size.width >= 520 {
-                    Text(reason)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 4))
-                }
-
-                if let trailingText, geometry.size.width >= 440 {
-                    Text(trailingText)
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.tertiary)
                 }
 
                 likeAndDuration
@@ -226,7 +234,7 @@ struct TrackRow: View {
                 .buttonStyle(.pressable)
             } else {
                 Text(String(index))
-                    .font(.system(size: 12).monospacedDigit())
+                    .font(.system(size: 13).monospacedDigit())
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(.tertiary)
@@ -249,15 +257,18 @@ struct TrackRow: View {
                 Image(systemName: liked ? "heart.fill" : "heart")
                     .font(.system(size: 12))
                     .foregroundStyle(liked ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.secondary))
+                    .frame(width: 16)
             }
             .buttonStyle(.pressable)
             .opacity(liked || isHovering ? 1 : 0)
 
             Text(Formatters.duration(track.duration))
-                .font(.system(size: 11.5).monospacedDigit())
+                .font(.system(size: 13).monospacedDigit())
                 .foregroundStyle(.tertiary)
-                .frame(width: 36, alignment: .trailing)
+                .frame(width: 36, height: 18, alignment: .topTrailing)
+                .frame(height: 36, alignment: .top)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     @ViewBuilder

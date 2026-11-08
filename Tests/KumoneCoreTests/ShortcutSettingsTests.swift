@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import SwiftUI
 import Testing
 @testable import KumoneCore
 
@@ -63,9 +64,117 @@ struct ShortcutSettingsTests {
         #expect(manager.shortcut(for: .searchLibrary) == UserShortcut(key: "f", modifiers: .shift))
         #expect(manager.shortcut(for: .toggleQueue) == .unassigned)
         #expect(manager.shortcut(for: .toggleComments) == UserShortcut(key: "c", modifiers: []))
+        #expect(manager.shortcut(for: .playCurrentPlaylist) == UserShortcut(key: "\r", modifiers: .command))
         #expect(manager.appShortcuts.count == ShortcutAction.allCases.count)
         // New defaults are available to the actual event matcher, not just the settings labels.
         #expect(!manager.handleKeyEvent(try keyEvent(code: 46, key: "M", flags: .shift)))
+    }
+
+    @Test func newCollectionBindingPreservesAnExistingCommandReturnAssignment() throws {
+        let suite = "liltiva-shortcuts-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let stored = try JSONSerialization.data(withJSONObject: ["app": [
+            "toggleLike", ["key": "\r", "modifiers": UserShortcut.ShortcutModifiers.command.rawValue]
+        ]])
+        defaults.set(stored, forKey: ShortcutManager.bindingsKey)
+
+        let manager = ShortcutManager(userDefaults: defaults)
+
+        #expect(manager.shortcut(for: .toggleLike) == UserShortcut(key: "\r", modifiers: .command))
+        #expect(manager.shortcut(for: .playCurrentPlaylist) == .unassigned)
+        #expect(manager.appShortcuts.count == ShortcutAction.allCases.count)
+        #expect(defaults.data(forKey: ShortcutManager.bindingsKey) == stored)
+        #expect(throws: (any Error).self) {
+            try manager.setShortcut(UserShortcut(key: "\r", modifiers: .command), for: .playCurrentPlaylist)
+        }
+    }
+
+    @Test func collectionShortcutRoutesThroughTheTableAfterTheHeaderLeavesTheViewport() throws {
+        let suite = "liltiva-shortcuts-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let manager = ShortcutManager(userDefaults: defaults)
+        let player = PlayerService.shared
+        let originalPage = player.showNowPlaying
+        defer { player.showNowPlaying = originalPage }
+        player.showNowPlaying = false
+        let coordinator = TrackTable.Coordinator(visibility: MainWindowVisibility())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = coordinator.scrollView
+        var collectionPlays = 0
+        var selectedRowPlays = 0
+        let content = TrackTable(trackIDs: Array(0..<100), header: AnyView(Text("Playlist")),
+                                 footer: AnyView(Color.clear), headerHeight: 80,
+                                 playCollection: { collectionPlays += 1; return true }) { _ in
+            AnyView(Text("Song"))
+        }
+        coordinator.update(content, environment: EnvironmentValues())
+        coordinator.scrollView.layoutSubtreeIfNeeded()
+        let table = coordinator.table
+        let header = try #require(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? TrackTable.Cell)
+        table.selectRowIndexes(IndexSet(integer: 80), byExtendingSelection: false)
+        table.scrollRowToVisible(80)
+        table.layoutSubtreeIfNeeded()
+        try #require(!table.visibleRect.intersects(table.rect(ofRow: 0)))
+        header.releaseHostedContent()
+        #expect(header.subviews.isEmpty)
+        table.activateSelection = { selectedRowPlays += 1; return true }
+
+        #expect(manager.handleKeyEvent(try keyEvent(code: 36, key: "\r", flags: .command,
+                                                   windowNumber: window.windowNumber)))
+        #expect(collectionPlays == 1)
+        #expect(selectedRowPlays == 0)
+        #expect(table.selectedRow == 80)
+    }
+
+    @Test func collectionShortcutRequiresAnAvailableListAndBrowsingContext() throws {
+        let suite = "liltiva-shortcuts-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let manager = ShortcutManager(userDefaults: defaults)
+        let player = PlayerService.shared
+        let originalPage = player.showNowPlaying
+        defer { player.showNowPlaying = originalPage }
+        player.showNowPlaying = false
+        let coordinator = TrackTable.Coordinator(visibility: MainWindowVisibility())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSView()
+        #expect(!manager.executeAction(.playCurrentPlaylist, in: window))
+        window.contentView = coordinator.scrollView
+        var content = TrackTable(trackIDs: [], header: AnyView(Color.clear), footer: AnyView(Color.clear),
+                                 headerHeight: 80) { _ in AnyView(EmptyView()) }
+        coordinator.update(content, environment: EnvironmentValues())
+        coordinator.scrollView.layoutSubtreeIfNeeded()
+        #expect(!manager.executeAction(.playCurrentPlaylist, in: window))
+        var attempts = 0
+        content.playCollection = { attempts += 1; return false }
+        coordinator.update(content, environment: EnvironmentValues())
+        #expect(!manager.executeAction(.playCurrentPlaylist, in: window))
+        #expect(attempts == 1)
+
+        content.playCollection = { attempts += 1; return true }
+        coordinator.update(content, environment: EnvironmentValues())
+        player.showNowPlaying = true
+        #expect(!manager.executeAction(.playCurrentPlaylist, in: window))
+        player.showNowPlaying = false
+        let popup = UUID()
+        PopupPresentation.activeIDs.insert(popup)
+        defer { PopupPresentation.activeIDs.remove(popup) }
+        #expect(!manager.executeAction(.playCurrentPlaylist, in: window))
+        PopupPresentation.activeIDs.remove(popup)
+        let sheet = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        defer { window.endSheet(sheet); sheet.close() }
+        window.beginSheet(sheet)
+        #expect(!manager.executeAction(.playCurrentPlaylist, in: window))
+        #expect(attempts == 1)
     }
 
     @Test func duplicateAndReservedBindingsAreRejectedWithoutChangingSavedData() throws {

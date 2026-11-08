@@ -181,6 +181,65 @@ struct TrackTableTests {
         #expect(coordinator.table.rect(ofRow: 1).height == 53)
     }
 
+    @Test func collectionHeadersKeepEverySlotAndFirstSongAlignedAcrossPages() throws {
+        let coordinator = TrackTable.Coordinator()
+        let variants = ["Liked Songs", "Daily Recommendations", String(repeating: "A very long playlist title ", count: 8)]
+        for width: CGFloat in [760, 900] {
+            var reference: [String: CGRect]?
+            for (index, title) in variants.enumerated() {
+                let header = SongCollectionHeader(title: title) {
+                    Color.clear.background(HeaderGeometryProbe(key: "artwork"))
+                } metadata: {
+                    Color.clear.overlay(alignment: .leading) { Text(index == 0 ? "1,653 songs" : "31 songs") }
+                        .background(HeaderGeometryProbe(key: "metadata"))
+                } summary: {
+                    Color.clear.overlay(alignment: .leading) {
+                        if index != 0 { Text("An optional description") }
+                    }
+                    .background(HeaderGeometryProbe(key: "summary"))
+                } actions: {
+                    SongCollectionActionRow {
+                        Button("Play All") {}.buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
+                            .background(HeaderGeometryProbe(key: "primary"))
+                    } secondary: {
+                        Color.clear.background(HeaderGeometryProbe(key: "secondary"))
+                    } tertiary: {
+                        Color.clear.background(HeaderGeometryProbe(key: "tertiary"))
+                    } search: {
+                        ShortcutSearchField(text: .constant(""), placeholder: "Search", isPlaylistSearch: true)
+                            .background(HeaderGeometryProbe(key: "search"))
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.top, 16)
+                .padding(.bottom, 14)
+                // Measure the actual content, rather than supplying a fixed
+                // table height that could hide an overflowing header.
+                let content = TrackTable(trackIDs: [1], header: AnyView(header), footer: AnyView(Color.clear)) { _ in
+                    AnyView(Text("Song"))
+                }
+                coordinator.scrollView.frame = NSRect(x: 0, y: 0, width: width, height: 700)
+                coordinator.update(content, environment: EnvironmentValues())
+                coordinator.scrollView.layoutSubtreeIfNeeded()
+                coordinator.table.layoutSubtreeIfNeeded()
+                let headerFrame = coordinator.table.rect(ofRow: 0)
+                #expect(headerFrame.height == 142)
+                var frames = ["header": headerFrame, "firstSong": coordinator.table.rect(ofRow: 1)]
+                for key in ["artwork", "metadata", "summary", "primary", "secondary", "tertiary", "search"] {
+                    let probe = try #require(coordinator.scrollView.descendant(of: HeaderGeometryView.self,
+                                                                               matching: { $0.key == key }))
+                    let frame = probe.convert(probe.bounds, to: coordinator.table)
+                    #expect(frame.width > 0)
+                    #expect(frame.height > 0)
+                    #expect(headerFrame.contains(frame))
+                    frames[key] = frame
+                }
+                if let reference { #expect(frames == reference) }
+                else { reference = frames }
+            }
+        }
+    }
+
     @Test func albumHeaderReflowsWithoutOverlappingTheFirstSong() {
         let coordinator = TrackTable.Coordinator()
         let header = AdaptiveStack(horizontalMinimum: 620, spacing: 20) {
@@ -292,6 +351,16 @@ struct TrackTableTests {
     private final class RowLifetime {
         var creations = 0
         var songID = 0
+    }
+
+    private final class HeaderGeometryView: NSView {
+        var key = ""
+    }
+
+    private struct HeaderGeometryProbe: NSViewRepresentable {
+        let key: String
+        func makeNSView(context: Context) -> HeaderGeometryView { HeaderGeometryView() }
+        func updateNSView(_ view: HeaderGeometryView, context: Context) { view.key = key }
     }
 
     private struct RowProbe: NSViewRepresentable {

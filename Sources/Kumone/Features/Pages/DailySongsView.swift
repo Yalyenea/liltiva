@@ -2,37 +2,18 @@ import SwiftUI
 
 struct DailySongsView: View {
     @StateObject private var model = CachedContent<[Track]>()
+    @State private var filter = ""
 
     private let player = PlayerService.shared
     @EnvironmentObject private var account: AccountStore
 
     var body: some View {
-        let displayed = tracks
-        TrackListScrollView(trackIDs: displayed.map(\.id)) {
-            VStack(alignment: .leading, spacing: 20) {
-                header
-                    .padding(.horizontal, Theme.Layout.contentInset)
-                    .padding(.top, 16)
-                if model.isLoading {
-                    ProgressView().frame(maxWidth: .infinity, minHeight: 300)
-                } else if account.authenticatedAccountID == nil {
-                    ErrorStateView(message: String(localized: "登录后才能查看每日推荐")) { Task { await load() } }
-                        .frame(minHeight: 300)
-                } else if let errorMessage = model.error, model.value == nil {
-                    ErrorStateView(message: errorMessage) { Task { await load(force: true) } }
-                        .frame(minHeight: 300)
-                } else if tracks.isEmpty {
-                    EmptyStateView(icon: "calendar.badge.clock", title: "暂无每日推荐",
-                                   subtitle: "多听几首歌培养口味，每天 6:00 更新")
-                        .frame(minHeight: 300)
-                }
-                if let error = model.error, model.value != nil {
-                    HStack {
-                        Text(error).foregroundStyle(.secondary)
-                        Button("重试") { Task { await load(force: true) } }
-                    }.font(.callout).padding(.horizontal, Theme.Layout.contentInset)
-                }
-            }
+        let displayed = filteredTracks
+        TrackListScrollView(trackIDs: displayed.map(\.id), spacing: 14, headerHeight: 142,
+                            playCollection: playCollection) {
+            header
+                .padding(.horizontal, Theme.Layout.contentInset)
+                .padding(.top, 16)
         } rows: { layout in
             TrackListView(
                 tracks: displayed,
@@ -53,48 +34,92 @@ struct DailySongsView: View {
             )
             .padding(.horizontal, Theme.Layout.contentInset - 10)
         } footer: {
-            PlayerClearanceSpacer()
+            VStack(spacing: 16) {
+                status
+                PlayerClearanceSpacer()
+            }
         }
         .navigationTitle("每日推荐")
         .task(id: account.socialSession) { await load() }
     }
 
-    private var header: some View {
-        AdaptiveStack(horizontalMinimum: 480, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Image(systemName: "calendar")
-                        .font(.system(size: 26, weight: .medium))
-                    Text(dateString)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                Text("每日推荐")
-                    .font(.title.weight(.bold))
-                Text("根据你的音乐口味 · 每天 6:00 更新")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+    @ViewBuilder
+    private var status: some View {
+        if model.isLoading {
+            ProgressView().frame(maxWidth: .infinity, minHeight: 300)
+        } else if account.authenticatedAccountID == nil {
+            ErrorStateView(message: String(localized: "登录后才能查看每日推荐")) { Task { await load() } }
+                .frame(minHeight: 300)
+        } else if let errorMessage = model.error, model.value == nil {
+            ErrorStateView(message: errorMessage) { Task { await load(force: true) } }
+                .frame(minHeight: 300)
+        } else if tracks.isEmpty {
+            EmptyStateView(icon: "calendar.badge.clock", title: "暂无每日推荐")
+                .frame(minHeight: 300)
+        }
+        if let error = model.error, model.value != nil {
+            HStack {
+                Text(error).foregroundStyle(.secondary)
+                Button("重试") { Task { await load(force: true) } }
+            }.font(.callout).padding(.horizontal, Theme.Layout.contentInset)
+        }
+    }
 
-            Button { Task { await load(force: true) } } label: { Image(systemName: "arrow.clockwise") }
-                .buttonStyle(.plain)
+    private var header: some View {
+        SongCollectionHeader(title: String(localized: "每日推荐")) {
+            ZStack {
+                Theme.accent.opacity(0.1)
+                VStack(spacing: 2) {
+                    Text(Date.now, format: .dateTime.month(.abbreviated))
+                        .font(.system(size: 12, weight: .medium))
+                    Text(Date.now, format: .dateTime.day())
+                        .font(.system(size: 42, weight: .medium, design: .rounded))
+                }
+                .foregroundStyle(Theme.accent)
+            }
+            .accessibilityHidden(true)
+        } metadata: {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("\(tracks.count) 首")
+                    .monospacedDigit()
+                    .frame(width: 72, alignment: .leading)
+                Text(dateString)
+                    .monospacedDigit()
+            }
+        } summary: {
+            Color.clear
+        } actions: {
+            SongCollectionActionRow {
+                Button {
+                    _ = playCollection()
+                } label: {
+                    Label("播放全部", systemImage: "play.fill")
+                }
+                .buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
+                .collectionPlaybackHint()
+                .disabled(tracks.isEmpty)
+            } secondary: {
+                Button { Task { await load(force: true) } } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(SongCollectionActionStyle(iconOnly: true))
                 .accessibilityLabel("刷新").help("刷新")
                 .disabled(model.isRefreshing || account.authenticatedAccountID == nil)
-            Button {
-                player.play(tracks: tracks, source: .daily, context: .daily)
-            } label: {
-                Label("播放全部", systemImage: "play.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 9)
-                    .background(Theme.accentGradient, in: Capsule())
+            } tertiary: {
+                Color.clear
+            } search: {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    ShortcutSearchField(text: $filter, placeholder: String(localized: "搜索歌单内歌曲"),
+                                        isPlaylistSearch: true)
+                }
+                .padding(.horizontal, 10)
+                .frame(width: 180, height: 32)
+                .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
-            .buttonStyle(.pressable)
-            .disabled(tracks.isEmpty)
         }
-        .padding(.vertical, 12)
     }
 
     private var dateString: String {
@@ -106,6 +131,22 @@ struct DailySongsView: View {
 
     private var tracks: [Track] {
         model.scope == account.offlineScope && account.authenticatedAccountID != nil ? model.value ?? [] : []
+    }
+
+    private var filteredTracks: [Track] {
+        let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return tracks }
+        return tracks.filter {
+            $0.name.localizedStandardContains(query)
+                || $0.artistNames.localizedStandardContains(query)
+                || $0.album.name.localizedStandardContains(query)
+        }
+    }
+
+    private func playCollection() -> Bool {
+        guard !tracks.isEmpty else { return false }
+        player.play(tracks: tracks, source: .daily, context: .daily)
+        return true
     }
 
     private func load(force: Bool = false) async {

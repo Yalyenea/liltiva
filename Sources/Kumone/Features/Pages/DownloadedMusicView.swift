@@ -15,51 +15,41 @@ struct DownloadedMusicView: View {
     @State private var isRemoving = false
 
     private var collection: DownloadCollection? { downloads.collections.first { $0.id == collectionID } }
+    private var pageTitle: String { collection?.name ?? String(localized: "已下载") }
     private var tracks: [Track] { downloads.downloadedSongs(in: collectionID) }
     private var pendingCount: Int { downloads.pendingJobs.count }
 
     var body: some View {
         let displayed = tracks
         let visible = !downloads.isReady && downloads.errorMessage == nil ? [] : displayed
-        TrackListScrollView(trackIDs: visible.map(\.id), spacing: 16) {
-            VStack(alignment: .leading, spacing: 16) {
-                if isSelecting { selectionHeader(tracks: displayed) } else { header(tracks: displayed) }
-
+        TrackListScrollView(trackIDs: visible.map(\.id), style: .full, spacing: 14,
+                            headerHeight: 142, playCollection: playCollection) {
+            if isSelecting { selectionHeader(tracks: displayed) } else { header(tracks: displayed) }
+        } rows: { layout in
+            TrackListView(tracks: visible, style: .full, source: .none, selection: isSelecting ? $selectedIDs : nil,
+                          layout: layout)
+                .disabled(isRemoving)
+                .padding(.horizontal, Theme.Layout.contentInset - 10)
+        } footer: {
+            VStack(alignment: .leading, spacing: 14) {
                 if !downloads.isReady, downloads.errorMessage == nil {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 300)
                 } else if let error = downloads.errorMessage, displayed.isEmpty {
                     EmptyStateView(icon: "exclamationmark.triangle", title: "无法读取下载", subtitle: LocalizedStringKey(error))
                         .frame(minHeight: 300)
                 } else if displayed.isEmpty {
-                    EmptyStateView(icon: "arrow.down.circle", title: "还没有下载歌曲",
-                                   subtitle: "在歌曲菜单或歌单页面选择下载，即可离线收听")
+                    EmptyStateView(icon: "arrow.down.circle", title: "还没有下载歌曲")
                         .frame(minHeight: 300)
                 }
+                PlayerClearanceSpacer()
             }
-        } rows: { layout in
-            TrackListView(tracks: visible, source: .none, selection: isSelecting ? $selectedIDs : nil,
-                          layout: layout)
-                .disabled(isRemoving)
-                .padding(.horizontal, Theme.Layout.contentInset - 10)
-        } footer: {
-            PlayerClearanceSpacer()
         }
         // NavigationStack keeps its previous page behind this destination.
         // Give the music page a surface so transparent scroll content cannot
         // show the previous list through a saved-collection page.
         .background(Platform.windowBackgroundColor)
-        .navigationTitle(collection?.name ?? String(localized: "已下载"))
+        .navigationTitle(pageTitle)
         .task { await downloads.start(); await downloads.refreshLibrary() }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button(isSelecting ? String(localized: "完成") : String(localized: "选择")) {
-                    selectedIDs = []
-                    isSelecting.toggle()
-                }
-                .disabled(isRemoving || (!isSelecting && displayed.isEmpty))
-                .accessibilityIdentifier("select-downloads")
-            }
-        }
         .onChange(of: displayed.map(\.id)) { ids in
             selectedIDs.formIntersection(ids)
             if ids.isEmpty { isSelecting = false }
@@ -77,33 +67,44 @@ struct DownloadedMusicView: View {
     }
 
     private func selectionHeader(tracks: [Track]) -> some View {
-        AdaptiveStack(horizontalMinimum: 420, spacing: 12) {
-            Text("已选择 \(selectedIDs.count) 首")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            HStack(spacing: 12) {
+        SongCollectionPageHeading(
+            title: pageTitle,
+            subtitle: String(localized: "已选择 \(selectedIDs.count) 首"),
+            systemImage: "arrow.down"
+        ) {
+            EmptyView()
+        } actions: {
+            SongCollectionActionRow {
                 let ids = Set(tracks.map(\.id))
                 let allSelected = !ids.isEmpty && ids.isSubset(of: selectedIDs)
                 Button(allSelected ? String(localized: "取消全选") : String(localized: "全选")) {
                     selectedIDs = allSelected ? [] : ids
                 }
+                .buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
                 .keyboardShortcut("a", modifiers: .command)
                 .accessibilityIdentifier("select-all-downloads")
-                Button("移除下载", role: .destructive) {
-                    pendingRemoval = selectedIDs.intersection(ids)
+            } secondary: {
+                Button(role: .destructive) {
+                    pendingRemoval = selectedIDs.intersection(tracks.map(\.id))
                     removalScope = downloads.accountScope
                     confirmRemoval = true
+                } label: {
+                    Image(systemName: "trash").foregroundStyle(.red)
                 }
+                .buttonStyle(SongCollectionActionStyle(iconOnly: true))
                 .disabled(selectedIDs.isEmpty)
+                .accessibilityLabel("移除下载")
+                .help("移除下载")
                 .accessibilityIdentifier("remove-selected-downloads")
+            } tertiary: {
+                selectionToggleButton(tracks: tracks)
+            } search: {
+                Color.clear
             }
         }
-        .font(.system(size: 12.5, weight: .medium))
-        .buttonStyle(.borderless)
         .disabled(isRemoving)
         .padding(.horizontal, Theme.Layout.contentInset)
-        .padding(.top, 12)
+        .padding(.top, 16)
     }
 
     private func removeSelection() {
@@ -122,78 +123,68 @@ struct DownloadedMusicView: View {
     }
 
     private func header(tracks: [Track]) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-                songCount(tracks: tracks)
-                Spacer(minLength: 12)
-                actionRow(tracks: tracks)
+        SongCollectionPageHeading(
+            title: pageTitle,
+            subtitle: String(localized: "已下载 \(tracks.count) 首"),
+            systemImage: "arrow.down"
+        ) {
+            EmptyView()
+        } actions: {
+            SongCollectionActionRow {
+                playAllButton(tracks: tracks)
+            } secondary: {
+                downloadQueueButton
+            } tertiary: {
+                selectionToggleButton(tracks: tracks)
+            } search: {
+                Color.clear
             }
-            VStack(alignment: .leading, spacing: 12) {
-                songCount(tracks: tracks)
-                ViewThatFits(in: .horizontal) {
-                    actionRow(tracks: tracks)
-                    VStack(alignment: .leading, spacing: 8) {
-                        downloadQueueButton
-                        playAllButton(tracks: tracks)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, Theme.Layout.contentInset)
-        .padding(.top, 12)
+        .padding(.top, 16)
     }
 
-    private func songCount(tracks: [Track]) -> some View {
-        Text("已下载 \(tracks.count) 首")
-            .font(.system(size: 12))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private func actionRow(tracks: [Track]) -> some View {
-        HStack(spacing: 10) {
-            downloadQueueButton
-            playAllButton(tracks: tracks)
+    private func selectionToggleButton(tracks: [Track]) -> some View {
+        Button {
+            selectedIDs = []
+            isSelecting.toggle()
+        } label: {
+            Image(systemName: isSelecting ? "checkmark" : "checkmark.circle")
         }
-        .fixedSize(horizontal: true, vertical: false)
+        .buttonStyle(SongCollectionActionStyle(iconOnly: true))
+        .disabled(isRemoving || (!isSelecting && tracks.isEmpty))
+        .accessibilityLabel(isSelecting ? String(localized: "完成") : String(localized: "选择"))
+        .help(isSelecting ? String(localized: "完成") : String(localized: "选择"))
+        .accessibilityIdentifier("select-downloads")
     }
 
     private var downloadQueueButton: some View {
         Button {
             openDestination(.downloadTasks)
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.down.circle")
-                Text("下载任务")
-                if pendingCount > 0 { Text("\(pendingCount)").monospacedDigit() }
-            }
-            .font(.system(size: 12.5, weight: .medium))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .background(.primary.opacity(0.06), in: Capsule())
+            Image(systemName: "arrow.down.circle")
         }
-        .buttonStyle(.pressable)
+        .buttonStyle(SongCollectionActionStyle(iconOnly: true))
+        .accessibilityLabel("下载任务")
+        .help(pendingCount > 0 ? String(localized: "下载任务") + " · \(pendingCount)" : String(localized: "下载任务"))
     }
 
     private func playAllButton(tracks: [Track]) -> some View {
         Button {
-            player.play(tracks: tracks, source: .none)
+            _ = playCollection()
         } label: {
             Label("播放全部", systemImage: "play.fill")
-                .font(.system(size: 12.5, weight: .semibold))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(Theme.accentGradient, in: Capsule())
         }
-        .buttonStyle(.pressable)
+        .buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
+        .collectionPlaybackHint()
         .disabled(tracks.isEmpty)
+    }
+
+    private func playCollection() -> Bool {
+        let tracks = self.tracks
+        guard !tracks.isEmpty else { return false }
+        player.play(tracks: tracks, source: .none)
+        return true
     }
 }
 
@@ -457,6 +448,7 @@ struct DownloadCollectionButton: View {
     let name: String
     var enabled = true
     var compact = false
+    var usesCollectionStyle = false
     @ObservedObject private var downloads = DownloadManager.shared
     @ObservedObject private var progress = DownloadManager.shared.progress
     @EnvironmentObject private var account: AccountStore
@@ -504,12 +496,16 @@ struct DownloadCollectionButton: View {
     var body: some View {
         Button(action: activate) {
             DownloadButtonIcon(isActive: isActive || isSubmitting, isComplete: isComplete && !canResume && !isActive,
-                               progress: fraction, size: compact ? 21 : 19, symbolSize: compact ? 16 : 14,
+                               progress: fraction, size: compact && !usesCollectionStyle ? 21 : 19,
+                               symbolSize: compact && !usesCollectionStyle ? 16 : 14,
                                completedSymbol: "checkmark")
                 .foregroundStyle(Theme.accent)
-                .frame(width: compact ? 38 : 34, height: compact ? 38 : 34)
-                .background(.primary.opacity(0.06), in: Circle())
-                .contentShape(Circle())
+                .frame(width: usesCollectionStyle ? 32 : compact ? 38 : 34,
+                       height: usesCollectionStyle ? 32 : compact ? 38 : 34)
+                .background(.primary.opacity(0.06), in: RoundedRectangle(
+                    cornerRadius: usesCollectionStyle ? 8 : compact ? 19 : 17
+                ))
+                .contentShape(RoundedRectangle(cornerRadius: usesCollectionStyle ? 8 : compact ? 19 : 17))
         }
         .buttonStyle(.pressable)
         .accessibilityLabel(title)

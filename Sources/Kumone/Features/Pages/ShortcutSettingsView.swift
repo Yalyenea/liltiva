@@ -139,6 +139,7 @@ extension ShortcutAction {
         case .selectPreviousRow: return "arrow.up"
         case .selectNextRow: return "arrow.down"
         case .playSelectedRow: return "return"
+        case .playCurrentPlaylist: return "play.fill"
         }
     }
 }
@@ -156,7 +157,7 @@ private enum ShortcutCategory: CaseIterable, Identifiable {
     var actions: [ShortcutAction] {
         switch self {
         case .search: return [.searchPlaylist, .searchLibrary, .selectPreviousRow, .selectNextRow, .playSelectedRow]
-        case .playback: return [.togglePlayPause, .previousTrack, .nextTrack, .seekBackward, .seekForward,
+        case .playback: return [.togglePlayPause, .playCurrentPlaylist, .previousTrack, .nextTrack, .seekBackward, .seekForward,
                                 .cycleRepeatMode, .toggleLike, .toggleMute, .volumeUp, .volumeDown]
         case .presentation: return [.toggleNowPlaying, .toggleLyrics, .toggleDesktopLyrics, .toggleQueue,
                                     .toggleComments, .closeImmersive]
