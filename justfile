@@ -24,6 +24,11 @@ run config="debug": (app config)
 package: (app "release")
     ditto -c -k --sequesterRsrc --keepParent .build/app/Liltiva.app .build/app/Liltiva.zip
 
+# 构建 release 应用并安装到 /Applications
+install: (app "release")
+    rm -rf /Applications/Liltiva.app
+    ditto .build/app/Liltiva.app /Applications/Liltiva.app
+
 # 清理构建产物
 clean:
     make clean
