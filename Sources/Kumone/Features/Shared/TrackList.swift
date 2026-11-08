@@ -132,15 +132,13 @@ struct TrackRow: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("打开专辑：\(track.album.name)")
-                        .frame(width: 220, height: 18, alignment: .topLeading)
-                        .frame(height: 36, alignment: .top)
+                        .frame(width: 220, alignment: .leading)
                     } else {
                         Text(track.album.name)
                             .font(.system(size: 13))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                            .frame(width: 220, height: 18, alignment: .topLeading)
-                            .frame(height: 36, alignment: .top)
+                            .frame(width: 220, alignment: .leading)
                     }
                 }
 
@@ -265,8 +263,7 @@ struct TrackRow: View {
             Text(Formatters.duration(track.duration))
                 .font(.system(size: 13).monospacedDigit())
                 .foregroundStyle(.tertiary)
-                .frame(width: 36, height: 18, alignment: .topTrailing)
-                .frame(height: 36, alignment: .top)
+                .frame(width: 36, alignment: .trailing)
         }
         .fixedSize(horizontal: true, vertical: false)
     }
