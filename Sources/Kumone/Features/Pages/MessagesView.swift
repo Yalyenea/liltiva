@@ -5,6 +5,7 @@ struct MessagesView: View {
     @Environment(\.openDestination) private var openDestination
     @ObservedObject private var center = MessageCenterStore.shared
     @State private var category: MessageCategory = .privateMessages
+    @State private var refreshID = UUID()
 
     var body: some View {
         Group {
@@ -14,7 +15,7 @@ struct MessagesView: View {
                         VStack(alignment: .leading, spacing: 7) {
                             Text("消息中心").font(.system(size: 27, weight: .semibold)).tracking(-0.5)
                             if let counts = center.currentCounts {
-                                Text("未读消息 \(counts.msg + counts.comment + counts.forward + counts.notice)")
+                                Text("未读消息 \(counts.messageTotal)")
                                     .font(.system(size: 12)).foregroundStyle(.secondary)
                             }
                         }
@@ -23,16 +24,28 @@ struct MessagesView: View {
                             Button("新增粉丝 \(counts.follow)") { openDestination(.people(uid, followers: true)) }
                                 .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Theme.accent)
                         }
-                        SocialRefreshButton { Task { await center.refresh() }; refreshID = UUID() }
+                        markAllReadButton(ownerID: uid)
+                        SocialRefreshButton(loading: center.isLoading) {
+                            Task { await center.refresh() }
+                            refreshID = UUID()
+                        }
+                        .disabled(center.isMarkingAllRead)
                     }.padding(.top, 12).padding(.bottom, 22)
                     SocialTabBar(items: MessageCategory.allCases, selection: $category,
                                  title: { $0.title }, count: unreadCount)
                         .accessibilityLabel("消息分类")
-                    if let error = center.error {
+                    if let issue = center.readIssue {
+                        let message: LocalizedStringKey = issue == .remaining
+                            ? "仍有未读消息，可重试。" : "无法确认已读状态，请刷新后重试。"
+                        Text(message)
+                            .font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 12)
+                    } else if let error = center.error {
                         Text("未读数量暂不可用：\(error)").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 12)
                     }
                     Group {
-                        if category == .privateMessages { PrivateConversationsView(ownerID: uid) }
+                        if category == .privateMessages {
+                            PrivateConversationsView(ownerID: uid, revision: center.conversationRevision)
+                        }
                         else { NotificationMessagesView(category: category, ownerID: uid) }
                     }
                     .padding(.top, 12)
@@ -45,7 +58,29 @@ struct MessagesView: View {
         .navigationTitle("消息中心")
         .task(id: account.socialSession) { await center.refresh() }
     }
-    @State private var refreshID = UUID()
+    private func markAllReadButton(ownerID: Int) -> some View {
+        let canMark = !center.isLoading && (center.currentCounts?.messageTotal ?? 0) > 0
+        return Button {
+            guard account.authenticatedAccountID == ownerID,
+                  let binding = account.socialSession, let scope = account.offlineScope else { return }
+            Task { await center.markAllRead(ownerID: ownerID, scope: scope, binding: binding) }
+        } label: {
+            HStack(spacing: 6) {
+                if center.isMarkingAllRead {
+                    ProgressView().controlSize(.small).frame(width: 16, height: 16).accessibilityHidden(true)
+                } else {
+                    Image(systemName: "checkmark.circle").frame(width: 16, height: 16)
+                }
+                Text("全部标为已读").lineLimit(1)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 8).frame(height: 30)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.interactiveRow)
+        .opacity(canMark ? 1 : 0.48)
+        .disabled(!canMark || center.isMarkingAllRead)
+    }
 
     private func unreadCount(_ category: MessageCategory) -> Int {
         guard let counts = center.currentCounts else { return 0 }
@@ -73,13 +108,15 @@ private enum MessageCategory: String, CaseIterable, Identifiable {
 
 private struct PrivateConversationsView: View {
     let ownerID: Int
+    let revision: UUID
     @EnvironmentObject private var account: AccountStore
     @Environment(\.openDestination) private var openDestination
     @StateObject private var model: SocialPageModel<PrivateConversation>
 
-    init(ownerID: Int) {
+    init(ownerID: Int, revision: UUID) {
         self.ownerID = ownerID
-        _model = StateObject(wrappedValue: SocialPageModel(cacheKey: "messages:conversations", alwaysRefresh: true) { try await NeteaseAPI.privateConversations(ownerID: ownerID, cursor: $0) })
+        self.revision = revision
+        _model = StateObject(wrappedValue: SocialPageModel(cacheKey: MessageCenterStore.conversationCacheKey, alwaysRefresh: true) { try await NeteaseAPI.privateConversations(ownerID: ownerID, cursor: $0) })
     }
     var body: some View {
         ScrollView {
@@ -112,7 +149,7 @@ private struct PrivateConversationsView: View {
                     SocialPageFooter(model: model)
                 }
             }
-        }.task(id: account.socialSession) { await model.refresh(force: false) }
+        }.task(id: revision) { await model.refresh(force: model.hasLoaded) }
     }
 }
 

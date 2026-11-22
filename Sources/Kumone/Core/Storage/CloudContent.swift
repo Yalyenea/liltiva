@@ -37,6 +37,18 @@ final class CloudContent: ObservableObject {
 
     var tracks: [Track] { snapshot?.items.compactMap(\.simpleSong) ?? [] }
 
+    func tracks(matching query: String) -> [Track] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return tracks }
+        return snapshot?.items.compactMap { item in
+            guard let track = item.simpleSong else { return nil }
+            // Matched tracks and the original uploads can have different names and tags.
+            let fields = [track.name, track.artistNames, track.album.name,
+                          item.songName, item.artist, item.album, item.fileName]
+            return fields.contains { $0?.localizedStandardContains(query) == true } ? track : nil
+        } ?? []
+    }
+
     func activateAccount(scope: String?, session: String?) {
         guard loadedScope != scope || loadedSession != session else { return }
         requestID = UUID()

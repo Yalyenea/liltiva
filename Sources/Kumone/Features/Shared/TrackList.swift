@@ -356,6 +356,8 @@ struct TrackListView: View {
     var onRecommendationReduced: ((Track, Track) -> Void)?
     var selection: Binding<Set<Int>>?
     var layout: Layout = .stack
+    /// Search results may show a subset while playing from the full collection.
+    var playbackQueue: [Track]?
 
     // Playback state belongs to TrackRow; the list only starts playback.
     private let player = PlayerService.shared
@@ -423,7 +425,7 @@ struct TrackListView: View {
     }
 
     private var playableTracks: [Track] {
-        tracks.filter { playability(of: $0) == .playable }
+        (playbackQueue ?? tracks).filter { playability(of: $0) == .playable }
     }
 
     private func playability(of track: Track) -> TrackPlayability {

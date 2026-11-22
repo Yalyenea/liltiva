@@ -125,11 +125,13 @@ struct RecentsView: View {
 struct CloudView: View {
     @ObservedObject private var model = CloudContent.shared
     @EnvironmentObject private var account: AccountStore
+    @State private var filter = ""
 
     private let player = PlayerService.shared
 
     var body: some View {
-        let displayed = tracks
+        let tracks = self.tracks
+        let displayed = model.loadedScope == account.offlineScope ? model.tracks(matching: filter) : []
         TrackListScrollView(trackIDs: displayed.map(\.id), style: .full, spacing: 14,
                             headerHeight: 142, playCollection: playCollection) {
             VStack(alignment: .leading, spacing: 14) {
@@ -145,7 +147,7 @@ struct CloudView: View {
                         }
                         .buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
                         .collectionPlaybackHint()
-                        .disabled(displayed.isEmpty)
+                        .disabled(tracks.isEmpty)
                     } secondary: {
                         Button { Task { await model.load(force: true) } } label: {
                             Image(systemName: "arrow.clockwise")
@@ -162,14 +164,25 @@ struct CloudView: View {
                     } tertiary: {
                         Color.clear
                     } search: {
-                        Color.clear
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            ShortcutSearchField(text: $filter, placeholder: String(localized: "搜索云盘内歌曲"),
+                                                isPlaylistSearch: true)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 32)
+                        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .disabled(tracks.isEmpty)
                     }
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
                 .padding(.top, 16)
             }
         } rows: { layout in
-            TrackListView(tracks: displayed, style: .full, source: .cloud, context: .cloud, layout: layout)
+            TrackListView(tracks: displayed, style: .full, source: .cloud, context: .cloud,
+                          layout: layout, playbackQueue: tracks)
                 .padding(.horizontal, Theme.Layout.contentInset - 10)
         } footer: {
             VStack(alignment: .leading, spacing: 14) {
@@ -179,8 +192,11 @@ struct CloudView: View {
                 } else if let message = model.errorMessage, model.snapshot == nil {
                     ErrorStateView(message: message) { Task { await model.load(force: true) } }
                         .frame(minHeight: 300)
-                } else if displayed.isEmpty {
+                } else if tracks.isEmpty {
                     EmptyStateView(icon: "icloud", title: "云盘还没有歌曲")
+                        .frame(minHeight: 300)
+                } else if displayed.isEmpty {
+                    EmptyStateView(icon: "magnifyingglass", title: "没有匹配的歌曲")
                         .frame(minHeight: 300)
                 }
                 if let message = model.errorMessage, model.snapshot != nil {
@@ -196,6 +212,7 @@ struct CloudView: View {
             }
         }
         .navigationTitle("音乐云盘")
+        .onChange(of: account.authenticatedAccountID) { _, _ in filter = "" }
         .task(id: account.socialSession) { await model.load() }
     }
 

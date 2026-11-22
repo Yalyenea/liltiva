@@ -81,9 +81,10 @@ final class NeteaseClient: @unchecked Sendable {
         SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    private var authenticationState: (epoch: UInt64, binding: String?) {
+    // Build a bound request from one snapshot so an account switch cannot mix credentials.
+    private func requestCredentials() -> (authentication: (epoch: UInt64, binding: String?), cookies: [String: String]) {
         cookieLock.lock(); defer { cookieLock.unlock() }
-        return (authEpoch, sessionBinding)
+        return ((authEpoch, sessionBinding), cookies)
     }
 
     private func isCurrent(_ authentication: (epoch: UInt64, binding: String?)) -> Bool {
@@ -178,10 +179,8 @@ final class NeteaseClient: @unchecked Sendable {
         }
     }
 
-    private func cookieHeader(extra: [String: String], overrides: [String: String] = [:]) -> String {
-        cookieLock.lock()
-        var all = cookies
-        cookieLock.unlock()
+    private func cookieHeader(extra: [String: String], overrides: [String: String], snapshot: [String: String]) -> String {
+        var all = snapshot
         for (k, v) in extra where all[k] == nil { all[k] = v }
         for (k, v) in overrides { all[k] = v }
         return all.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
@@ -202,10 +201,12 @@ final class NeteaseClient: @unchecked Sendable {
 
     /// POST to `https://music.163.com/weapi<path>` with weapi encryption.
     func weapi(_ path: String, _ payload: [String: Any] = [:],
-               cookieOverrides: [String: String] = [:], absorbResponseCookies: Bool = true) async throws -> Data {
-        let authentication = authenticationState
+               cookieOverrides: [String: String] = [:], absorbResponseCookies: Bool = true,
+               expectedAuthentication: String? = nil) async throws -> Data {
+        let (authentication, cookies) = requestCredentials()
+        if let expectedAuthentication, authentication.binding != expectedAuthentication { throw CancellationError() }
         var body = payload
-        let csrf = cookieOverrides["__csrf"] ?? cookie(named: "__csrf")
+        let csrf = cookieOverrides["__csrf"] ?? cookies["__csrf"]
         body["csrf_token"] = csrf ?? ""
         let json = try JSONSerialization.data(withJSONObject: body)
         let form = NeteaseCrypto.weapi(payload: json)
@@ -220,7 +221,7 @@ final class NeteaseClient: @unchecked Sendable {
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue(cookieHeader(extra: ["os": "pc", "appver": "3.1.17"], overrides: cookieOverrides),
+        request.setValue(cookieHeader(extra: ["os": "pc", "appver": "3.1.17"], overrides: cookieOverrides, snapshot: cookies),
                          forHTTPHeaderField: "Cookie")
         request.httpBody = Self.encodeForm(form)
         return try await perform(request, authentication: authentication, absorbResponseCookies: absorbResponseCookies)
@@ -230,7 +231,7 @@ final class NeteaseClient: @unchecked Sendable {
     /// The digest is computed over the corresponding `/api<path>` path.
     func eapi(_ path: String, _ payload: [String: Any] = [:],
               cookieOverrides: [String: String] = [:]) async throws -> Data {
-        let authentication = authenticationState
+        let (authentication, cookies) = requestCredentials()
         let apiPath = "/api" + path
         var body = payload
         var header: [String: String] = [
@@ -245,8 +246,8 @@ final class NeteaseClient: @unchecked Sendable {
             "resolution": "1920x1080",
             "channel": "",
         ]
-        if let musicU = cookie(named: "MUSIC_U") { header["MUSIC_U"] = musicU }
-        if let csrf = cookie(named: "__csrf") { header["__csrf"] = csrf }
+        if let musicU = cookies["MUSIC_U"] { header["MUSIC_U"] = musicU }
+        if let csrf = cookies["__csrf"] { header["__csrf"] = csrf }
         header.merge(cookieOverrides) { _, override in override }
         body["header"] = header
         let json = try JSONSerialization.data(withJSONObject: body)
@@ -258,7 +259,7 @@ final class NeteaseClient: @unchecked Sendable {
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue(cookieHeader(extra: ["os": "pc", "appver": "3.1.17"], overrides: cookieOverrides),
+        request.setValue(cookieHeader(extra: ["os": "pc", "appver": "3.1.17"], overrides: cookieOverrides, snapshot: cookies),
                          forHTTPHeaderField: "Cookie")
         request.httpBody = Self.encodeForm(form)
         return try await perform(request, authentication: authentication)

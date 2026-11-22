@@ -45,7 +45,7 @@ struct ShortcutSearchField: NSViewRepresentable {
         field.placeholderString = placeholder
         field.isPlaylistSearch = isPlaylistSearch
         field.isEnabled = context.environment.isEnabled
-        field.setAccessibilityLabel(isPlaylistSearch ? String(localized: "搜索歌单内歌曲") : String(localized: "全局搜索"))
+        field.setAccessibilityLabel(isPlaylistSearch ? placeholder : String(localized: "全局搜索"))
         field.setAccessibilityIdentifier(isPlaylistSearch ? "playlist-search" : "library-search")
         field.exit = { [weak field] in
             guard let field else { return }

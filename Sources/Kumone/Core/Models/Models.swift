@@ -408,20 +408,37 @@ struct CloudSongItem: Codable, Hashable, Identifiable {
     let songId: Int
     let songName: String?
     let artist: String?
+    let album: String?
+    let fileName: String?
     let fileSize: Int
     let simpleSong: Track?
 
     var id: Int { songId }
 
     private enum CodingKeys: String, CodingKey {
-        case songId, songName, artist, fileSize, simpleSong, privateCloud
+        case songId, songName, artist, album, fileName, fileSize, simpleSong, privateCloud
     }
 
     private struct PrivateCloud: Decodable {
         let songId: Int?
         let song: String?
         let artist: String?
+        let album: String?
+        let fileName: String?
         let fileSize: Int?
+
+        private enum CodingKeys: String, CodingKey { case songId, song, artist, album, fileName, fileSize }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            // A malformed metadata field must not hide the upload's other attributes.
+            songId = try? c.decode(Int.self, forKey: .songId)
+            song = try? c.decode(String.self, forKey: .song)
+            artist = try? c.decode(String.self, forKey: .artist)
+            album = try? c.decode(String.self, forKey: .album)
+            fileName = try? c.decode(String.self, forKey: .fileName)
+            fileSize = try? c.decode(Int.self, forKey: .fileSize)
+        }
     }
 
     init(from decoder: Decoder) throws {
@@ -433,6 +450,8 @@ struct CloudSongItem: Codable, Hashable, Identifiable {
         songName = (try? c.decode(String.self, forKey: .songName))
             ?? nested?.song ?? simpleSong?.name
         artist = (try? c.decode(String.self, forKey: .artist)) ?? nested?.artist
+        album = (try? c.decode(String.self, forKey: .album)) ?? nested?.album
+        fileName = (try? c.decode(String.self, forKey: .fileName)) ?? nested?.fileName
         fileSize = (try? c.decode(Int.self, forKey: .fileSize)) ?? nested?.fileSize ?? 0
     }
 
@@ -441,6 +460,8 @@ struct CloudSongItem: Codable, Hashable, Identifiable {
         try c.encode(songId, forKey: .songId)
         try c.encodeIfPresent(songName, forKey: .songName)
         try c.encodeIfPresent(artist, forKey: .artist)
+        try c.encodeIfPresent(album, forKey: .album)
+        try c.encodeIfPresent(fileName, forKey: .fileName)
         try c.encode(fileSize, forKey: .fileSize)
         try c.encodeIfPresent(simpleSong, forKey: .simpleSong)
     }

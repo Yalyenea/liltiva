@@ -11,6 +11,9 @@
 
 ### Added
 
+- Add the current track to a playlist from the playback bar. The dialog keeps the track selected when it opened.
+- Search Cloud by song, artist, album or uploaded filename. Playing a result starts from that song in the full cloud queue.
+- Mark all messages as read from the message center. Process categories and unread conversations concurrently, then refresh counts from the service.
 - **macOS**: start and seek uncached FLAC, MP3 and M4A audio through bounded HTTP range reads; retain high-resolution effects and paused intent, and report unavailable seek indexes or unsupported range responses without downloading the whole file. VBR MP3 positioning depends on its seek index precision.
 - **macOS**: add personal profiles with playlists, following, followers, posts, a following feed and listening charts, plus a message center for private-message history, comments, mentions, notifications and unread counts; paged data stays isolated to the signed-in account.
 - **macOS**: expand playback quality choices according to active VIP and SVIP benefits, including Hi-Res, master and spatial formats; preserve the original sample rate for high-resolution sources, use native rendering for spatial audio and apply the eligible quality to downloads.
@@ -21,6 +24,9 @@
 
 ### Fixed
 
+- Retry playback URL requests once per quality when a connection drops, times out, or returns a server error. Show the request failure when playback cannot start.
+- Accept FLAC downloads labeled as MPEG by the CDN, keep checksum and decoding verification, and show more specific download errors.
+- Keep the current app active when clicking or dragging desktop lyrics.
 - **macOS**: show recently played songs newest first with their playback times, and use the same history when replaying the list from the Dock menu.
 - **macOS**: rebuild the audio buffer after an underrun, prioritize the current stream over prefetching and switch to a faster CDN route when it serves matching audio.
 - **macOS**: stop the previous source immediately on track changes, reject stale playback callbacks, keep the clock still while buffering, retire account-owned requests on account changes and recover the final FLAC packet without losing tail audio.
@@ -67,6 +73,9 @@
 
 ### 新增
 
+- 可从播放条把当前歌曲收藏到歌单。打开弹窗后切歌，收藏的仍是点击时的歌曲。
+- 云盘可按歌名、歌手、专辑或上传文件名搜索。从搜索结果开播时保留完整云盘队列。
+- 消息中心新增「全部标为已读」。各分类和未读私信并行处理，完成后从服务端刷新未读数。
 - **macOS**：通过有界的 HTTP 范围读取支持无缓存 FLAC、MP3、M4A 中途起播和跳转，保留高解析音效与暂停状态；缺少跳转索引或服务器不支持范围读取时明确提示，不再等待整首下载。可变码率 MP3 的定位精度取决于文件索引。
 - **macOS**：新增个人主页，可查看歌单、关注、粉丝、个人动态、关注动态和听歌排行；新增消息中心，可查看私信历史、评论、提及、通知和未读数量；分页数据按登录账号隔离。
 - **macOS**：根据有效的 VIP、SVIP 权益逐级开放音质选项，覆盖 Hi-Res、母带和空间音频；高解析音源保留原始采样率，空间音频使用原生渲染，下载也采用账号可用的音质。
@@ -77,6 +86,9 @@
 
 ### 修复
 
+- 获取播放地址遇到断线、超时或服务器错误时，按当前音质重试一次。仍无法起播时显示请求失败原因。
+- 接受被 CDN 标成 MPEG 的 FLAC 下载，保留校验和与解码验证，并细化下载失败提示。
+- 点击或拖动桌面歌词时，保留当前前台应用的焦点。
 - **macOS**：「最近播放」按播放时间从新到旧列出歌曲并显示播放时间，Dock 菜单重播时也使用同一份记录。
 - **macOS**：音频缓冲耗尽后先积累数据再续播，优先下载当前歌曲，并在确认音频数据一致时切换到更快的 CDN 路线。
 - **macOS**：切歌立即停止旧音源，过滤过时播放回调，缓冲期间保持进度，切换账号时取消旧请求，并补齐 FLAC 最后一个数据包，避免尾音丢失。

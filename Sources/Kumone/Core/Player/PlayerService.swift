@@ -1124,26 +1124,22 @@ final class PlayerService: ObservableObject {
     /// The full URL-resolution chain (quality fallback → https upgrade) plus
     /// cache-key derivation — shared by playback and prefetch so both always
     /// derive identical keys. Pure: no toasts, no state changes.
-    private func resolveSource(for track: Track) async -> ResolvedSource? {
+    private func resolveSource(for track: Track) async throws -> ResolvedSource? {
         let quality = AccountStore.shared.playbackQuality.rawValue
-        var data = try? await NeteaseAPI.songURL(ids: [track.id], level: quality).first
-        guard !Task.isCancelled else { return nil }
-        if data?.url == nil, quality != AudioQuality.standard.rawValue {
-            data = try? await NeteaseAPI.songURL(ids: [track.id], level: AudioQuality.standard.rawValue).first
-        }
-        guard let urlString = data?.url,
+        guard let data = try await NeteaseAPI.playbackURL(id: track.id, level: quality),
+              let urlString = data.url,
               let url = URL(string: urlString.replacingOccurrences(of: "http://", with: "https://"))
         else { return nil }
         let ext = url.pathExtension.isEmpty ? "mp3" : url.pathExtension.lowercased()
         return ResolvedSource(
             url: url,
-            key: EngineAudioCache.Key(trackID: track.id, level: data?.level ?? quality,
+            key: EngineAudioCache.Key(trackID: track.id, level: data.level ?? quality,
                                 source: "netease",
                                 fileExtension: ext),
-            level: data?.level,
-            isTrial: data?.freeTrialInfo != nil,
-            durationMS: data?.time,
-            byteCount: data?.size)
+            level: data.level,
+            isTrial: data.freeTrialInfo != nil,
+            durationMS: data.time,
+            byteCount: data.size)
     }
 
     private func resolveAndLoad(_ track: Track, generation: Int,
@@ -1169,14 +1165,28 @@ final class PlayerService: ObservableObject {
             return
         }
         let resolved: ResolvedSource?
-        if canReusePreparedSource(for: track) { resolved = preparedSource?.resolved }
-        else { resolved = await resolveSource(for: track) }
-        guard generation == resolveGeneration else { return }
+        let requestFailure: String?
+        do {
+            if canReusePreparedSource(for: track) { resolved = preparedSource?.resolved }
+            else { resolved = try await resolveSource(for: track) }
+            requestFailure = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, generation == resolveGeneration else { return }
+            resolved = nil
+            requestFailure = error.localizedDescription
+            // URLSession errors can carry request details. Log only the code
+            // and domain while showing the listener the localized cause.
+            let failure = error as NSError
+            PlaybackJournal.note("playback URL failed id=\(track.id) domain=\(failure.domain) code=\(failure.code)")
+        }
+        guard !Task.isCancelled, generation == resolveGeneration else { return }
 
         guard let resolved else {
             isBuffering = false
             consecutiveFailures += 1
-            let reason = track.playability(privilege: nil,
+            let reason = requestFailure ?? track.playability(privilege: nil,
                                            isLoggedIn: AccountStore.shared.isLoggedIn,
                                            vipType: AccountStore.shared.vipType).reason
             ToastCenter.shared.show(String(localized: "《\(track.name)》无法播放\(reason.map { "：\($0)" } ?? "")"))
@@ -1571,8 +1581,9 @@ final class PlayerService: ObservableObject {
         let session = NeteaseClient.shared.authenticationFingerprint
         prefetchTask = Task { [weak self] in
             guard let self,
-                  let resolved = await self.resolveSource(for: target), !resolved.isTrial,
+                  let resolved = try? await self.resolveSource(for: target), !resolved.isTrial,
                   !Task.isCancelled, generation == self.resolveGeneration,
+                  session == NeteaseClient.shared.authenticationFingerprint,
                   self.autoAdvanceTarget()?.id == target.id else { return }
             let part = EngineAudioCache.shared.newPartFileURL(for: resolved.key)
             self.preparedSource = PreparedSource(trackID: target.id, quality: quality, session: session,

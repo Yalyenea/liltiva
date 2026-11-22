@@ -708,7 +708,8 @@ final class DownloadManager: ObservableObject {
             }
             let job = catalog.jobs[i]
             if job.status == .complete { transport.acknowledge(receipt); return }
-            guard [200, 206].contains(receipt.statusCode), descriptor.identity.format.accepts(mimeType: receipt.mimeType) else {
+            let successfulStatus = [200, 206].contains(receipt.statusCode)
+            guard successfulStatus, descriptor.identity.format.accepts(mimeType: receipt.mimeType) else {
                 transport.acknowledge(receipt)
                 if [401, 403, 404, 416].contains(receipt.statusCode), job.retries < 1 {
                     try? await persistence.saveResumeData(nil, jobID: job.id)
@@ -718,7 +719,10 @@ final class DownloadManager: ObservableObject {
                     catalog.jobs[i].status = .queued
                     await store.releaseDownloadReservation(token: receipt.token)
                     publish(); try? await persist(); schedule()
-                } else { await fail(job: job, error: OfflineAudioError.invalidResponse) }
+                } else {
+                    let error: OfflineAudioError = successfulStatus ? .invalidResponse : .httpStatus(receipt.statusCode)
+                    await fail(job: job, error: error)
+                }
                 return
             }
             catalog.jobs[i].status = .verifying
@@ -845,15 +849,36 @@ final class DownloadManager: ObservableObject {
             switch offline {
             case .unavailable: return String(localized: "此歌曲或所选音质暂不可下载")
             case .insufficientSpace: return String(localized: "存储空间不足，请释放空间后重试")
-            case .checksumMismatch, .invalidAudio, .incomplete, .invalidResponse, .changedResource:
+            case .invalidResponse: return String(localized: "音源响应异常，请重试")
+            case .httpStatus(let status): return String(localized: "音源请求失败（HTTP \(status)），请重试")
+            case .checksumMismatch, .invalidAudio, .incomplete, .changedResource:
                 return String(localized: "音频校验失败，请重试")
             case .busy: return String(localized: "歌曲正在使用中，请稍后重试")
             default: return String(localized: "无法保存音频，请重试")
             }
         }
-        let code = (error as NSError).code
-        if code == NSURLErrorCannotFindHost || code == NSURLErrorDNSLookupFailed { return String(localized: "无法解析音源地址，请检查网络后重试") }
-        return String(localized: "下载失败，请检查网络或账号权限后重试")
+        // Download errors are persisted. Use local text and codes so server
+        // messages and NSError descriptions cannot expose request details.
+        if let api = error as? NeteaseAPIError {
+            let reason: String
+            switch api {
+            case .business(let code, _) where code == -460:
+                reason = String(localized: "检测到网络环境存在风险（\(code)）")
+            case .business(let code, _):
+                reason = NeteaseAPIError.business(code: code, message: nil).localizedDescription
+            case .http, .needLogin, .decoding:
+                reason = api.localizedDescription
+            }
+            return String(localized: "下载失败。\(reason)")
+        }
+        let systemError = error as NSError
+        if systemError.domain == NSURLErrorDomain,
+           [NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(systemError.code) {
+            return String(localized: "无法解析音源地址，请检查网络后重试")
+        }
+        // Error codes are identifiers and need to stay searchable as written.
+        let code = String(systemError.code)
+        return String(localized: "下载失败（\(systemError.domain) \(code)），请检查网络或账号权限后重试")
     }
 
     private func fetchMetadata(_ job: DownloadJob) {

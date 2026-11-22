@@ -164,21 +164,37 @@ final class SocialPageModel<Item: Identifiable>: ObservableObject {
 
 @MainActor
 final class MessageCenterStore: ObservableObject {
+    enum ReadIssue: Equatable { case remaining, unconfirmed }
+
     static let shared = MessageCenterStore()
+    static let conversationCacheKey = "messages:conversations"
     @Published private(set) var counts: MessageCounts?
     @Published private(set) var error: String?
     @Published private(set) var isLoading = false
+    @Published private(set) var conversationRevision = UUID()
+    @Published private var markingAllRead = false
+    @Published private var markReadIssue: ReadIssue?
     private var session: String?
     private var generation = 0
     private let currentSession: @MainActor () -> String?
+    private let readAll: (Int, MessageCounts, String) async throws -> MessageCounts
+    private let cache: PageDataCache
     private let loader: () async throws -> MessageCounts
 
     var unread: Int { session == currentSession() ? counts?.total ?? 0 : 0 }
     var currentCounts: MessageCounts? { session == currentSession() ? counts : nil }
+    var isMarkingAllRead: Bool { session == currentSession() && markingAllRead }
+    var readIssue: ReadIssue? { session == currentSession() ? markReadIssue : nil }
 
     init(session: @escaping @MainActor () -> String? = { AccountStore.shared.socialSession },
+         cache: PageDataCache = .shared,
+         readAll: @escaping (Int, MessageCounts, String) async throws -> MessageCounts = {
+             try await NeteaseAPI.readAllMessages(ownerID: $0, counts: $1, session: $2)
+         },
          load: @escaping () async throws -> MessageCounts = { try await NeteaseAPI.messageCounts() }) {
         currentSession = session
+        self.cache = cache
+        self.readAll = readAll
         loader = load
     }
 
@@ -188,11 +204,13 @@ final class MessageCenterStore: ObservableObject {
         counts = nil
         error = nil
         isLoading = false
+        markingAllRead = false
+        markReadIssue = nil
     }
 
     func refresh(afterReading: Bool = false) async {
         if session != currentSession() { reset() }
-        guard let binding = currentSession(), afterReading || !isLoading else { return }
+        guard let binding = currentSession(), !markingAllRead, afterReading || !isLoading else { return }
         // A count request started before the read must not restore its old badge.
         if afterReading { generation += 1 }
         let ticket = generation
@@ -200,12 +218,48 @@ final class MessageCenterStore: ObservableObject {
         defer { if ticket == generation { isLoading = false } }
         do {
             let counts = try await loader()
-            guard ticket == generation, binding == currentSession(), !Task.isCancelled else { return }
+            guard isCurrent(ticket, binding) else { return }
             self.counts = counts
             error = nil
+            if markReadIssue != nil {
+                markReadIssue = counts.messageTotal > 0 ? .remaining : nil
+            }
         } catch {
-            guard ticket == generation, binding == currentSession(), !Task.isCancelled else { return }
+            guard isCurrent(ticket, binding) else { return }
             self.error = error.localizedDescription
         }
+    }
+
+    func markAllRead(ownerID: Int, scope: String, binding: String) async {
+        guard binding == session, binding == currentSession(), !markingAllRead,
+              let counts = currentCounts, counts.messageTotal > 0 else { return }
+        // Counts already in flight may reflect unread messages from before the action.
+        generation += 1
+        let ticket = generation
+        isLoading = false
+        markingAllRead = true
+        markReadIssue = nil
+        defer { if ticket == generation { markingAllRead = false } }
+        // Start from the visible counts; the server result also includes any
+        // newly arrived messages that the operation did not mark as read.
+        let confirmed = try? await readAll(ownerID, counts, binding)
+        guard isCurrent(ticket, binding) else { return }
+        if counts.msg > 0 {
+            // Threads may have been read even if the post-action count failed.
+            try? await cache.remove(key: Self.conversationCacheKey, scope: scope)
+            guard isCurrent(ticket, binding) else { return }
+            conversationRevision = UUID()
+        }
+        guard let confirmed else {
+            markReadIssue = .unconfirmed
+            return
+        }
+        self.counts = confirmed
+        error = nil
+        markReadIssue = confirmed.messageTotal > 0 ? .remaining : nil
+    }
+
+    private func isCurrent(_ ticket: Int, _ binding: String) -> Bool {
+        ticket == generation && binding == currentSession() && !Task.isCancelled
     }
 }

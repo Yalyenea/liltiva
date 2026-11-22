@@ -1,15 +1,15 @@
 import AppKit
 import SwiftUI
 
-/// LyricsX-style desktop lyrics: a borderless, transparent, screen-sized
-/// window that never becomes key. Only the lyric box is hit-testable
+/// LyricsX-style desktop lyrics in a transparent, screen-sized panel that
+/// leaves the foreground app active. Only the lyric box is hit-testable
 /// (transparent regions pass clicks through); position is stored as two
 /// 0…1 factors so display changes and multi-monitor setups just work.
 @MainActor
 final class DesktopLyricsController {
     static let shared = DesktopLyricsController()
 
-    private var window: NSWindow?
+    private var window: NSPanel?
     private var observers: [NSObjectProtocol] = []
 
     private init() {}
@@ -18,9 +18,12 @@ final class DesktopLyricsController {
 
     func show() {
         if window == nil {
-            let window = KeylessWindow(
-                contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true
+            let window = KeylessPanel(
+                contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered, defer: true
             )
+            // Keep lyrics visible while another app has focus.
+            window.hidesOnDeactivate = false
             window.backgroundColor = .clear
             window.isOpaque = false
             window.hasShadow = false
@@ -73,8 +76,7 @@ final class DesktopLyricsController {
     }
 }
 
-/// A borderless window that never steals focus.
-private final class KeylessWindow: NSWindow {
+private final class KeylessPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }

@@ -69,8 +69,18 @@ struct SocialDecodingTests {
 private struct SocialTestItem: Identifiable { let id: Int }
 private actor SocialResponseGate {
     private var continuation: CheckedContinuation<Void, Never>?
+    private var entry: CheckedContinuation<Void, Never>?
     private(set) var entered = false
-    func wait() async { entered = true; await withCheckedContinuation { continuation = $0 } }
+    func wait() async {
+        entered = true
+        entry?.resume()
+        entry = nil
+        await withCheckedContinuation { continuation = $0 }
+    }
+    func waitUntilEntered() async {
+        guard !entered else { return }
+        await withCheckedContinuation { entry = $0 }
+    }
     func open() { continuation?.resume(); continuation = nil }
 }
 
@@ -173,6 +183,77 @@ struct SocialStateTests {
         session.value = nil
         await model.refresh()
         #expect(model.counts == nil && !model.isLoading)
+    }
+
+    @Test @MainActor func markAllReadKeepsServerReportedUnreadMessagesAndFollowers() async {
+        let session = SocialTestSession()
+        let initial = MessageCounts(msg: 0, comment: 2, forward: 1, notice: 3, follow: 4)
+        let remaining = MessageCounts(msg: 0, comment: 0, forward: 0, notice: 1, follow: 4)
+        let cleared = MessageCounts(msg: 0, comment: 0, forward: 0, notice: 0, follow: 4)
+        var serverCounts = initial
+        var readCalls = 0
+        var countLoads = 0
+        let model = MessageCenterStore(session: { session.value }, readAll: { owner, counts, binding in
+            #expect(owner == 1 && counts == initial && binding == "account-a")
+            readCalls += 1
+            serverCounts = remaining
+            return remaining
+        }, load: { countLoads += 1; return serverCounts })
+        await model.refresh()
+        await model.markAllRead(ownerID: 1, scope: "netease:1", binding: "account-a")
+        #expect(readCalls == 1 && countLoads == 1 && model.currentCounts == remaining)
+        #expect(model.readIssue == .remaining && !model.isMarkingAllRead)
+
+        serverCounts = cleared
+        await model.refresh()
+        #expect(model.currentCounts == cleared && model.unread == 4 && model.readIssue == nil)
+    }
+
+    @Test @MainActor func markAllReadDiscardsConversationBadgesWhenTheServerCountIsAlreadyZero() async throws {
+        let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent(".tmp/message-center-tests/\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = PageDataCache(directory: directory), session = SocialTestSession()
+        let key = MessageCenterStore.conversationCacheKey
+        try await cache.save(1, key: key, scope: "netease:1")
+        try await cache.save(2, key: key, scope: "netease:2")
+        var counts = MessageCounts(msg: 1, comment: 0, forward: 0, notice: 0, follow: 0)
+        let model = MessageCenterStore(session: { session.value }, cache: cache, readAll: { _, snapshot, _ in
+            #expect(snapshot.msg == 1)
+            return counts
+        }, load: { counts })
+        await model.refresh()
+        let revision = model.conversationRevision
+        counts = MessageCounts(msg: 0, comment: 0, forward: 0, notice: 0, follow: 0)
+        await model.markAllRead(ownerID: 1, scope: "netease:1", binding: "account-a")
+        let first = await cache.load(Int.self, key: key, scope: "netease:1")
+        let second = await cache.load(Int.self, key: key, scope: "netease:2")
+        #expect(first == nil && second?.value == 2)
+        #expect(model.conversationRevision != revision && model.unread == 0 && model.readIssue == nil)
+    }
+
+    @Test @MainActor func anInFlightMarkAllReadCannotChangeAnotherAccountsBadges() async {
+        let session = SocialTestSession(), gate = SocialResponseGate()
+        let first = MessageCounts(msg: 1, comment: 0, forward: 0, notice: 0, follow: 0)
+        let second = MessageCounts(msg: 3, comment: 0, forward: 0, notice: 0, follow: 0)
+        var readCalls = 0
+        let model = MessageCenterStore(session: { session.value }, readAll: { _, _, _ in
+            readCalls += 1
+            await gate.wait()
+            return first
+        }, load: { session.value == "account-a" ? first : second })
+        await model.refresh()
+        let revision = model.conversationRevision
+        let pending = Task { await model.markAllRead(ownerID: 1, scope: "netease:1", binding: "account-a") }
+        await gate.waitUntilEntered()
+        #expect(model.isMarkingAllRead)
+        await model.markAllRead(ownerID: 1, scope: "netease:1", binding: "account-a")
+        session.value = "account-b"
+        await model.refresh()
+        await gate.open()
+        await pending.value
+        #expect(readCalls == 1 && model.currentCounts == second)
+        #expect(model.conversationRevision == revision && !model.isMarkingAllRead && model.readIssue == nil)
     }
 }
 

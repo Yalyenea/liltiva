@@ -136,6 +136,7 @@
 "已收藏" = "Saved";
 "收藏" = "Save";
 "搜索歌单内歌曲" = "Search in playlist";
+"搜索云盘内歌曲" = "Search cloud songs";
 "已取消收藏" = "Removed from saved";
 "已收藏歌单" = "Playlist saved";
 "已收藏专辑" = "Album saved";
@@ -381,6 +382,10 @@
 "歌曲正在使用中，请稍后重试" = "The song is in use. Please try again later.";
 "无法解析音源地址，请检查网络后重试" = "The audio server could not be found. Check your connection and retry.";
 "下载失败，请检查网络或账号权限后重试" = "Download failed. Check your connection or account access and retry.";
+"下载失败。%@" = "Download failed. %@";
+"下载失败（%@ %@），请检查网络或账号权限后重试" = "Download failed (%@ %@). Check your connection or account access and try again.";
+"检测到网络环境存在风险（%lld）" = "NetEase flagged the network as risky (%lld).";
+"音源请求失败（HTTP %lld），请重试" = "The audio server request failed (HTTP %lld). Try again.";
 "本地文件缺失，请重新下载" = "The local file is missing. Download it again.";
 "取消未完成任务" = "Cancel Unfinished Downloads";
 "取消未完成的下载？" = "Cancel unfinished downloads?";
@@ -572,6 +577,9 @@
 "通知" = "Notifications";
 "未读数量暂不可用：%@" = "Unread count unavailable: %@";
 "未读消息 %lld" = "Unread messages: %lld";
+"全部标为已读" = "Mark all as read";
+"仍有未读消息，可重试。" = "Some messages are still unread. Try again.";
+"无法确认已读状态，请刷新后重试。" = "Couldn’t confirm which messages were marked as read. Refresh and try again.";
 "新增粉丝 %lld" = "New followers: %lld";
 "分享了内容" = "Shared content";
 "暂无私信" = "No private messages";

@@ -19,8 +19,12 @@ import Testing
     private func response(_ ids: [Int], more: Bool? = false, name: String = "Song",
                           size: Any = "1024", maxSize: Any = 4096) throws -> NeteaseAPI.CloudResponse {
         var json: [String: Any] = ["data": ids.map { id in
-            ["privateCloud": ["songId": id, "song": "\(name) \(id)", "artist": "Artist", "fileSize": 1024],
-             "simpleSong": ["id": id, "name": "\(name) \(id)", "dt": 3000]]
+            var upload: [String: Any] = ["songId": id, "song": "\(name) \(id)", "artist": "Artist", "fileSize": 1024]
+            if id == 1002 {
+                upload["album"] = "Uploaded Album"
+                upload["fileName"] = "Recording 1002.FLAC"
+            }
+            return ["privateCloud": upload, "simpleSong": ["id": id, "name": "\(name) \(id)", "dt": 3000]]
         }, "size": size, "maxSize": maxSize]
         if let more { json["hasMore"] = more }
         return try JSONDecoder().decode(NeteaseAPI.CloudResponse.self, from: JSONSerialization.data(withJSONObject: json))
@@ -60,6 +64,11 @@ import Testing
         #expect(restarted.snapshot?.items.first?.songName == "Song 1")
         #expect(restarted.snapshot?.items.first?.artist == "Artist")
         #expect(restarted.snapshot?.items.first?.fileSize == 1024)
+        #expect(restarted.snapshot?.items.first?.fileName == nil)
+        #expect(restarted.tracks(matching: "  recording 1002.flac  ").map(\.id) == [1002])
+        #expect(restarted.tracks(matching: "uploaded album").map(\.id) == [1002])
+        #expect(restarted.tracks(matching: "artist") == restarted.tracks)
+        #expect(restarted.tracks(matching: " ") == restarted.tracks)
         #expect(await store.load(scope: "b") == nil)
     }
 

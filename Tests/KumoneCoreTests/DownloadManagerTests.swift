@@ -46,11 +46,12 @@ private final class FakeDownloadTransport: DownloadTransport {
         try? FileManager.default.removeItem(at: inbox.appendingPathComponent(receipt.fileName))
         try? FileManager.default.removeItem(at: inbox.appendingPathComponent("\(receipt.token).json"))
     }
-    func finish(_ item: Started, corrupt: Bool = false, deliver: Bool = true, statusCode: Int = 200) throws {
+    func finish(_ item: Started, corrupt: Bool = false, deliver: Bool = true, statusCode: Int = 200,
+                mimeType: String = "application/octet-stream") throws {
         try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
         var data = try OfflineAudioFixture(item.resource.descriptor.identity.format).data
         if corrupt { data[100] ^= 0xff }
-        let receipt = CompletedDownload(token: item.token, statusCode: statusCode, mimeType: "application/octet-stream", fileName: "\(item.token).audio")
+        let receipt = CompletedDownload(token: item.token, statusCode: statusCode, mimeType: mimeType, fileName: "\(item.token).audio")
         try data.write(to: inbox.appendingPathComponent(receipt.fileName))
         try JSONEncoder().encode(receipt).write(to: inbox.appendingPathComponent("\(receipt.token).json"))
         existing.remove(item.token)
@@ -605,6 +606,64 @@ struct DownloadManagerTests {
         #expect(fractions.filter { [.verifying, .complete].contains($0.status) }.allSatisfy { $0.value == 1 })
         #expect(h.manager.progress.values[h.manager.jobs[0].id]?.received == total)
         #expect(h.manager.isDownloaded(trackID: h.track.id) == !corrupt)
+    }
+
+    @Test(arguments: [false, true])
+    func flacLabeledAsMPEGMustStillPassVerification(corrupt: Bool) async throws {
+        let h = try DownloadHarness()
+        defer { h.close() }
+        await h.enqueue(quality: "lossless")
+        try await waitForDownload { h.transport.started.count == 1 }
+        let transfer = h.transport.started[0]
+        #expect(transfer.resource.descriptor.identity.format == .flac)
+        try h.transport.finish(transfer, corrupt: corrupt, mimeType: "audio/mpeg")
+        try await waitForDownload { h.manager.jobs.first?.status == (corrupt ? .failed : .complete) }
+        #expect(h.manager.isDownloaded(trackID: h.track.id) == !corrupt)
+        if corrupt {
+            #expect(h.manager.jobs.first?.errorMessage == DownloadManager.message(for: OfflineAudioError.checksumMismatch))
+        }
+    }
+
+    @Test func anErrorPageIsRejectedBeforeAudioVerification() async throws {
+        let h = try DownloadHarness()
+        defer { h.close() }
+        await h.enqueue(quality: "lossless")
+        try await waitForDownload { h.transport.started.count == 1 }
+        try h.transport.finish(h.transport.started[0], mimeType: "text/html; charset=utf-8")
+        try await waitForDownload { h.manager.jobs.first?.status == .failed }
+        #expect(!h.manager.isDownloaded(trackID: h.track.id))
+        #expect(h.manager.jobs.first?.errorMessage == DownloadManager.message(for: OfflineAudioError.invalidResponse))
+    }
+
+    @Test func expiredCDNURLRetriesOnceBeforeReportingHTTPStatus() async throws {
+        let h = try DownloadHarness()
+        defer { h.close() }
+        await h.enqueue()
+        try await waitForDownload { h.transport.started.count == 1 }
+        try h.transport.finish(h.transport.started[0], statusCode: 403)
+        try await waitForDownload { h.transport.started.count == 2 }
+        try h.transport.finish(h.transport.started[1], statusCode: 403)
+        try await waitForDownload { h.manager.jobs.first?.status == .failed }
+        #expect(h.manager.jobs.first?.errorMessage?.contains("HTTP 403") == true)
+    }
+
+    @Test func failureMessagesUseSafeDiagnosticDetails() {
+        let requestDetails = "https://example.test/audio?signature=test-token"
+        let riskCode = -460
+        let refusal = DownloadManager.message(for: NeteaseAPIError.business(code: riskCode, message: requestDetails))
+        #expect(refusal.contains(String(localized: "检测到网络环境存在风险（\(riskCode)）")))
+        #expect(!refusal.contains(requestDetails))
+        let otherBusinessError = DownloadManager.message(for: NeteaseAPIError.business(code: 451, message: requestDetails))
+        #expect(otherBusinessError.contains("451"))
+        #expect(!otherBusinessError.contains(requestDetails))
+        let login = DownloadManager.message(for: NeteaseAPIError.needLogin)
+        #expect(login.contains(NeteaseAPIError.needLogin.localizedDescription))
+        let tls = NSError(domain: NSURLErrorDomain, code: NSURLErrorSecureConnectionFailed,
+                          userInfo: [NSLocalizedDescriptionKey: requestDetails])
+        let transportError = DownloadManager.message(for: tls)
+        #expect(transportError.contains(NSURLErrorDomain))
+        #expect(transportError.contains("\(NSURLErrorSecureConnectionFailed)"))
+        #expect(!transportError.contains(requestDetails))
     }
 
     @Test func completedIconDoesNotWaitForTheLibraryScan() async throws {

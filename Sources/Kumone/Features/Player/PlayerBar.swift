@@ -10,6 +10,7 @@ struct PlayerBar: View {
     @State private var showsSoundEffects = false
     @State private var soundEffectsHeight: CGFloat = 440
     @State private var showsQuality = false
+    @State private var addToPlaylistTrack: Track?
 
     var body: some View {
         GeometryReader { proxy in
@@ -52,6 +53,10 @@ struct PlayerBar: View {
             }
         }
         .overlay(alignment: .top) { ScrubberLane().offset(y: -7) }
+        // Keep the sheet on the persistent bar so playback can advance underneath it.
+        .sheet(item: $addToPlaylistTrack) { track in
+            AddToPlaylistSheet(track: track)
+        }
     }
 
     private func songInfoSection(compact: Bool, diameter: CGFloat) -> some View {
@@ -69,7 +74,18 @@ struct PlayerBar: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let track = player.currentTrack {
-                LikeButton(trackID: track.id, size: compact ? 14 : 16, diameter: diameter)
+                HStack(spacing: 2) {
+                    LikeButton(trackID: track.id, size: compact ? 14 : 16, diameter: diameter)
+
+                    PlayerIconButton(icon: "rectangle.stack.badge.plus", size: compact ? 13 : 15,
+                                     diameter: diameter) {
+                        guard account.isLoggedIn else { return openLogin() }
+                        addToPlaylistTrack = track
+                    }
+                    .help("收藏到歌单…")
+                    .accessibilityLabel("收藏到歌单…")
+                }
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
     }

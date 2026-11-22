@@ -247,5 +247,6 @@ struct MessageCounts: Codable, Equatable {
     let forward: Int
     let notice: Int
     let follow: Int
-    var total: Int { msg + comment + forward + notice + follow }
+    var messageTotal: Int { msg + comment + forward + notice }
+    var total: Int { messageTotal + follow }
 }

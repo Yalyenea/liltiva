@@ -496,6 +496,57 @@ enum NeteaseAPI {
         return try client.decoded(SongURLResponse.self, from: data).data
     }
 
+    static func playbackURL(id: Int, level: String, using client: NeteaseClient = .shared,
+                            retryDelay: Duration = .milliseconds(400)) async throws -> SongURLData? {
+        let session = client.authenticationFingerprint
+        let standard = AudioQuality.standard.rawValue
+        let levels = level == standard ? [level] : [level, standard]
+        var requestError: (any Error)?
+
+        func checkSession() throws {
+            try Task.checkCancellation()
+            guard client.authenticationFingerprint == session else { throw CancellationError() }
+        }
+
+        for level in levels {
+            try checkSession()
+            do {
+                let songs: [SongURLData]
+                do {
+                    songs = try await songURL(ids: [id], level: level, using: client)
+                } catch where canRetryPlaybackURL(after: error) {
+                    // Resolving a URL is a read even though eapi uses POST. A
+                    // retry after a dropped connection cannot repeat a write.
+                    try await Task.sleep(for: retryDelay)
+                    try checkSession()
+                    songs = try await songURL(ids: [id], level: level, using: client)
+                }
+                try checkSession()
+                if let song = songs.first, song.url != nil { return song }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try checkSession()
+                requestError = error
+            }
+        }
+        if let requestError { throw requestError }
+        return nil
+    }
+
+    private static func canRetryPlaybackURL(after error: any Error) -> Bool {
+        if case NeteaseAPIError.http(let status) = error { return (500..<600).contains(status) }
+        var underlying = error as NSError
+        for _ in 0..<4 {
+            if underlying.domain == NSURLErrorDomain,
+               [NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut, NSURLErrorCannotConnectToHost,
+                NSURLErrorSecureConnectionFailed].contains(underlying.code) { return true }
+            guard let cause = underlying.userInfo[NSUnderlyingErrorKey] as? NSError else { break }
+            underlying = cause
+        }
+        return false
+    }
+
     static func songURLPayload(level: String) -> [String: Any] {
         var payload: [String: Any] = ["level": level, "encodeType": level == "vivid" ? "mp3" : "flac"]
         if level == "sky" { payload["immerseType"] = "c51" }

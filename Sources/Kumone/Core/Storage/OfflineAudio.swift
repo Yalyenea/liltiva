@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 enum OfflineAudioError: Error, Equatable {
     case invalidResource, unavailable, incomplete, invalidResponse, changedResource
     case checksumMismatch, invalidAudio, busy, retained, insufficientSpace
-    case database(String)
+    case httpStatus(Int), database(String)
 }
 
 enum OfflineAudioFormat: String, Codable, CaseIterable {
@@ -19,7 +19,10 @@ enum OfflineAudioFormat: String, Codable, CaseIterable {
         guard let mimeType else { return false }
         switch mimeType.lowercased().split(separator: ";").first.map(String.init) {
         case "application/octet-stream": return true
-        case "audio/mpeg", "audio/mp3": return self == .mp3
+        // NetEase's CDN also labels FLAC as audio/mpeg. The hash and full
+        // decode still verify the downloaded bytes before they are installed.
+        case "audio/mpeg": return self == .mp3 || self == .flac
+        case "audio/mp3": return self == .mp3
         case "audio/mp4", "audio/x-m4a", "video/mp4": return self == .m4a
         case "audio/flac", "audio/x-flac": return self == .flac
         default: return false
