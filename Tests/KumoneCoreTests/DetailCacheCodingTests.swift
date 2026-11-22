@@ -44,4 +44,21 @@ struct DetailCacheCodingTests {
         let record = try decode(PlayRecordItem.self, #"{"playCount":12,"score":8,"song":{"id":3,"name":"Song","dt":3000}}"#)
         #expect(try roundTrip(record) == record)
     }
+
+    @Test func recentSongsKeepServiceOrderAndPlaybackTimesInCache() throws {
+        let response = try decode(NeteaseAPI.RecentSongsResponse.self, """
+            {"code":200,"data":{"list":[
+                {"data":{"id":3,"name":"Latest"},"playTime":1762900000000},
+                {"data":{"programId":9}},
+                {"data":{"id":1,"name":"Earlier"},"playTime":1762800000000},
+                {"data":{"id":3,"name":"Repeated"},"playTime":1762700000000},
+                {"data":{"id":2,"name":"Undated"}}
+            ]}}
+            """)
+
+        let cached = try roundTrip(response.plays)
+        #expect(cached.map(\.song.id) == [3, 1, 2])
+        #expect(cached.map(\.playedAt) == [Date(timeIntervalSince1970: 1_762_900_000),
+                                          Date(timeIntervalSince1970: 1_762_800_000), nil])
+    }
 }

@@ -465,6 +465,22 @@ struct PlayRecordItem: Codable, Hashable {
     }
 }
 
+struct RecentPlay: Codable {
+    let song: Track
+    private let playTime: Int64?
+
+    private enum CodingKeys: String, CodingKey {
+        case song = "data"
+        case playTime
+    }
+
+    var playedAt: Date? {
+        guard let playTime, playTime > 0 else { return nil }
+        // The service timestamp is in milliseconds since 1970.
+        return Date(timeIntervalSince1970: TimeInterval(playTime) / 1_000)
+    }
+}
+
 // MARK: - Formatting helpers
 
 enum Formatters {

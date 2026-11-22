@@ -1834,8 +1834,8 @@ final class PlayerService: ObservableObject {
             }
             return (snapshot.items.compactMap(\.simpleSong), .cloud)
         case .recents:
-            guard let uid = AccountStore.shared.profile?.userId else { return nil }
-            return (try await NeteaseAPI.cachedPlayRecords(uid: uid, week: false).map(\.song), .none)
+            guard AccountStore.shared.authenticatedAccountID != nil else { return nil }
+            return (try await NeteaseAPI.cachedRecentSongs().map(\.song), .none)
         case .heartbeat:
             let account = AccountStore.shared
             guard account.authenticatedAccountID != nil else {

@@ -195,6 +195,34 @@ enum NeteaseAPI {
         return (week ? resp.weekData : resp.allData) ?? []
     }
 
+    struct RecentSongsResponse: Decodable {
+        private struct Body: Decodable {
+            let list: [Entry]
+        }
+
+        private struct Entry: Decodable {
+            let play: RecentPlay?
+
+            init(from decoder: Decoder) {
+                // The service can include an entry without a song payload.
+                play = try? RecentPlay(from: decoder)
+            }
+        }
+
+        private let data: Body?
+
+        var plays: [RecentPlay] {
+            guard let data else { return [] }
+            var seen = Set<Int>()
+            // The service sends newest first. Keep the newest entry for each song.
+            return data.list.compactMap(\.play).filter { $0.song.id > 0 && seen.insert($0.song.id).inserted }
+        }
+    }
+
+    static func recentSongs() async throws -> [RecentPlay] {
+        try await eapi(RecentSongsResponse.self, "/play-record/song/list", ["limit": 300]).plays
+    }
+
     struct CloudResponse: Decodable {
         let data: [CloudSongItem]?
         let hasMore: Bool?

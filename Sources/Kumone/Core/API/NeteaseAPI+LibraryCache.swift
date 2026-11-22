@@ -63,6 +63,15 @@ extension NeteaseAPI {
         }
     }
 
+    static let recentSongsCacheKey = "recent-songs"
+    static let recentSongsCacheMaxAge: TimeInterval = 60
+
+    static func cachedRecentSongs() async throws -> [RecentPlay] {
+        try await cachedLibraryValue([RecentPlay].self, key: recentSongsCacheKey, maxAge: recentSongsCacheMaxAge) {
+            try await recentSongs()
+        }
+    }
+
     static func cachedLyrics(id: Int) async throws -> LyricResponse {
         try await cachedLibraryValue(LyricResponse.self, key: "lyrics:\(id)", maxAge: 7 * 86_400) {
             try await lyric(id: id)

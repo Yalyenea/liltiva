@@ -3,10 +3,10 @@ import SwiftUI
 // MARK: - 最近播放
 
 struct RecentsView: View {
-    @StateObject private var model = CachedContent<[PlayRecordItem]>()
-    @State private var week = false
+    @StateObject private var model = CachedContent<[RecentPlay]>()
 
     @EnvironmentObject private var account: AccountStore
+    @Environment(\.locale) private var locale
     private let player = PlayerService.shared
 
     var body: some View {
@@ -14,13 +14,7 @@ struct RecentsView: View {
                             headerHeight: 142, playCollection: playCollection) {
             VStack(alignment: .leading, spacing: 14) {
                 SongCollectionPageHeading(title: String(localized: "最近播放"), systemImage: "clock") {
-                    Picker("播放记录范围", selection: $week) {
-                        Text("所有时间").tag(false)
-                        Text("最近一周").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 200, height: 20)
+                    EmptyView()
                 } actions: {
                     SongCollectionActionRow {
                         Button {
@@ -72,7 +66,7 @@ struct RecentsView: View {
             }
         }
         .navigationTitle("最近播放")
-        .task(id: "\(account.socialSession ?? "guest"):\(week)") {
+        .task(id: account.socialSession) {
             await load()
         }
     }
@@ -91,19 +85,20 @@ struct RecentsView: View {
 
     private func recordRow(at index: Int) -> some View {
         let record = records[index]
+        let timeStyle = Date.RelativeFormatStyle(presentation: .named, locale: locale)
         return TrackRow(
             track: record.song,
             index: index + 1,
             totalCount: records.count,
             style: .full,
-            trailingText: String(localized: "\(record.playCount) 次")
+            trailingText: record.playedAt.map { min($0, .now).formatted(timeStyle) }
         ) {
             player.play(tracks: records.map(\.song), source: .none, startAt: record.song,
                         context: .recents)
         }
     }
 
-    private var records: [PlayRecordItem] {
+    private var records: [RecentPlay] {
         model.scope == account.offlineScope && account.authenticatedAccountID != nil ? model.value ?? [] : []
     }
 
@@ -115,16 +110,13 @@ struct RecentsView: View {
     }
 
     private func load(force: Bool = false) async {
-        let uid = account.authenticatedAccountID
         let session = account.socialSession
-        let scope = uid == nil ? nil : account.offlineScope
-        let requestedWeek = week
-        await model.load(key: "records:\(uid ?? 0):\(requestedWeek)", scope: scope, session: session,
-            maxAge: 60, force: force,
-            current: { account.offlineScope == scope && account.socialSession == session && week == requestedWeek }) {
-                guard let uid else { throw NeteaseAPIError.needLogin }
-                return try await NeteaseAPI.playRecords(uid: uid, week: requestedWeek)
-            }
+        let scope = session == nil ? nil : account.offlineScope
+        await model.load(key: NeteaseAPI.recentSongsCacheKey, scope: scope, session: session,
+                         maxAge: NeteaseAPI.recentSongsCacheMaxAge, force: force,
+                         current: { account.offlineScope == scope && account.socialSession == session }) {
+            try await NeteaseAPI.recentSongs()
+        }
     }
 }
 
