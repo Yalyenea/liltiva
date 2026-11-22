@@ -22,6 +22,7 @@
 ### Fixed
 
 - **macOS**: show recently played songs newest first with their playback times, and use the same history when replaying the list from the Dock menu.
+- **macOS**: rebuild the audio buffer after an underrun, prioritize the current stream over prefetching and switch to a faster CDN route when it serves matching audio.
 - **macOS**: stop the previous source immediately on track changes, reject stale playback callbacks, keep the clock still while buffering, retire account-owned requests on account changes and recover the final FLAC packet without losing tail audio.
 - **macOS**: keep the tonearm lifted while paused across window layout updates and rapid play/pause changes.
 - **macOS**: preserve playlist search input, text composition and keyboard selection during filtering.
@@ -77,6 +78,7 @@
 ### 修复
 
 - **macOS**：「最近播放」按播放时间从新到旧列出歌曲并显示播放时间，Dock 菜单重播时也使用同一份记录。
+- **macOS**：音频缓冲耗尽后先积累数据再续播，优先下载当前歌曲，并在确认音频数据一致时切换到更快的 CDN 路线。
 - **macOS**：切歌立即停止旧音源，过滤过时播放回调，缓冲期间保持进度，切换账号时取消旧请求，并补齐 FLAC 最后一个数据包，避免尾音丢失。
 - **macOS**：暂停时保持唱臂抬起，窗口布局变化和快速切换播放状态也能保持正确位置。
 - **macOS**：筛选歌单时保留搜索输入、中文组词和键盘选中状态。

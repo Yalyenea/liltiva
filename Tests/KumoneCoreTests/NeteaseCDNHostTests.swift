@@ -34,6 +34,26 @@ struct NeteaseCDNHostTests {
         }
     }
 
+    @Test func slowRouteRecoveryKeepsTheSignedPathAndRequiresTheSameAudio() {
+        let original = url("m701.music.126.net")
+        let twin = url("m701c.music.126.net")
+        let other = url("m801.music.126.net")
+        #expect(NeteaseCDNHost.playbackAlternates(for: original) == [twin, other])
+        #expect(NeteaseCDNHost.playbackAlternates(for: url("example.com")).isEmpty)
+
+        let audio = Data([0, 1, 2])
+        let baseline = NeteaseCDNHost.PlaybackSample(url: original, data: audio, bytesPerSecond: 250_000)
+        let slow = NeteaseCDNHost.PlaybackSample(url: twin, data: audio, bytesPerSecond: 500_000)
+        let different = NeteaseCDNHost.PlaybackSample(url: other, data: Data([1, 2, 3]), bytesPerSecond: 900_000)
+        let fast = NeteaseCDNHost.PlaybackSample(url: other, data: audio, bytesPerSecond: 900_000)
+        #expect(NeteaseCDNHost.fasterMatchingSample(than: original, in: [baseline, slow, different],
+                                                   minimumRate: 580_000) == nil)
+        #expect(NeteaseCDNHost.fasterMatchingSample(than: original, in: [fast],
+                                                   minimumRate: 580_000) == nil)
+        #expect(NeteaseCDNHost.fasterMatchingSample(than: original, in: [baseline, slow, fast],
+                                                   minimumRate: 580_000) == other)
+    }
+
     @Test func onlyConnectionFailuresCountAsUnreachable() {
         #expect(NeteaseCDNHost.isHostUnreachable(URLError(.cannotFindHost)))
         #expect(NeteaseCDNHost.isHostUnreachable(URLError(.dnsLookupFailed)))

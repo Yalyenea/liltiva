@@ -54,6 +54,88 @@ enum NeteaseCDNHost {
         return components.url
     }
 
+    static func playbackAlternates(for url: URL) -> [URL] {
+        guard let twin = alternate(for: url) else { return [] }
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true),
+              let host = components.host?.lowercased() else { return [twin] }
+        let label = String(host.dropLast(suffix.count))
+        // These NetEase hosts can serve the same signed path through another
+        // route. A matching audio sample is still required before using one.
+        let pairedHosts = ["m7": "m8", "m7c": "m8c", "m8": "m7", "m8c": "m7c",
+                           "m701": "m801", "m701c": "m801c", "m801": "m701", "m801c": "m701c"]
+        guard let paired = pairedHosts[label] else { return [twin] }
+        components.host = paired + suffix
+        guard let other = components.url else { return [twin] }
+        return [twin, other]
+    }
+
+    /// An underrun can happen even when a host responds successfully. Sample
+    /// the same range on each route and require both matching bytes and enough
+    /// measured throughput to sustain the selected recording.
+    static func fasterPlaybackURL(for url: URL, size: Int, bytesPerSecond: Double) async -> URL? {
+        let alternates = playbackAlternates(for: url)
+        let count = 512 * 1024
+        guard size > count, bytesPerSecond > 0, !alternates.isEmpty else { return nil }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 5
+        configuration.timeoutIntervalForResource = 5
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+
+        return await withTaskGroup(of: PlaybackSample?.self) { group in
+            for candidate in [url] + alternates {
+                group.addTask {
+                    await playbackSample(from: candidate, size: size, count: count, session: session)
+                }
+            }
+            var samples: [PlaybackSample] = []
+            for await sample in group {
+                if let sample { samples.append(sample) }
+            }
+            return fasterMatchingSample(than: url, in: samples, minimumRate: bytesPerSecond)
+        }
+    }
+
+    struct PlaybackSample {
+        let url: URL
+        let data: Data
+        let bytesPerSecond: Double
+    }
+
+    static func fasterMatchingSample(than original: URL, in samples: [PlaybackSample], minimumRate: Double) -> URL? {
+        guard let baseline = samples.first(where: { $0.url == original }) else { return nil }
+        let threshold = max(minimumRate, baseline.bytesPerSecond * 1.25)
+        return samples.filter { $0.url != original && $0.bytesPerSecond >= threshold && $0.data == baseline.data }
+            .max(by: { $0.bytesPerSecond < $1.bytesPerSecond })?.url
+    }
+
+    private static func playbackSample(from url: URL, size: Int, count: Int, session: URLSession) async -> PlaybackSample? {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("bytes=0-\(count - 1)", forHTTPHeaderField: "Range")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        let start = uptime
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 206,
+                  http.url?.host == url.host,
+                  let header = http.value(forHTTPHeaderField: "Content-Range"),
+                  let range = RemoteAudioRangeReader.parseContentRange(header),
+                  range.start == 0, range.end == count - 1, range.total == size,
+                  http.expectedContentLength == count else { return nil }
+            var data = Data(capacity: count)
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count == count { break }
+            }
+            let elapsed = uptime - start
+            guard data.count == count, elapsed > 0 else { return nil }
+            return PlaybackSample(url: url, data: data, bytesPerSecond: Double(count) / elapsed)
+        } catch {
+            // A missing or partial sample cannot identify a safe replacement.
+            return nil
+        }
+    }
+
     /// True for failures that mean the host itself could not be reached, the
     /// only ones the twin can fix. Only meaningful for a request that failed
     /// before any response: after one, a timeout is the network, not the host.

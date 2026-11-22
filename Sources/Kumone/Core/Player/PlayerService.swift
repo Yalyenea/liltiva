@@ -246,6 +246,14 @@ final class PlayerService: ObservableObject {
     private var currentPartURL: URL?
     private var currentFormatHint: String?
     private var usingRemoteSource = false
+    private struct CDNRecovery {
+        let size: Int
+        let bytesPerSecond: Double
+        var nextProbe = ContinuousClock.now
+        var probe: Task<Void, Never>?
+        var replacement: URL?
+    }
+    private var cdnRecovery: CDNRecovery?
     private var progressTimer: Timer?
     private var lastPlaybackCheckpoint = ContinuousClock.now
 
@@ -712,6 +720,8 @@ final class PlayerService: ObservableObject {
     /// while the network reads a distant section of the song.
     func seek(to seconds: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
         guard seconds.isFinite else { completion?(); return }
+        cdnRecovery?.probe?.cancel()
+        cdnRecovery?.probe = nil
         let seconds = min(max(0, seconds), max(0, duration - 0.05))
         progress = seconds
         updateLyricsCursor(at: seconds)
@@ -1044,6 +1054,7 @@ final class PlayerService: ObservableObject {
             engine.cancelPreparedStream()
         }
         currentLocalURL = nil
+        cancelCDNRecovery()
         currentCacheKey = nil
         currentRemoteURL = nil
         currentPartURL = nil
@@ -1099,6 +1110,7 @@ final class PlayerService: ObservableObject {
         let level: String?
         let isTrial: Bool
         let durationMS: Int?
+        let byteCount: Int?
     }
 
     private func canReusePreparedSource(for track: Track) -> Bool {
@@ -1130,7 +1142,8 @@ final class PlayerService: ObservableObject {
                                 fileExtension: ext),
             level: data?.level,
             isTrial: data?.freeTrialInfo != nil,
-            durationMS: data?.time)
+            durationMS: data?.time,
+            byteCount: data?.size)
     }
 
     private func resolveAndLoad(_ track: Track, generation: Int,
@@ -1258,6 +1271,7 @@ final class PlayerService: ObservableObject {
         guard generation == resolveGeneration else { return }
 
         if resumeAt > 0 {
+            prepareCDNRecovery(for: resolved)
             playRemoteSource(resolved.url, for: track, from: resumeAt)
             return
         }
@@ -1273,6 +1287,7 @@ final class PlayerService: ObservableObject {
                 ? preparedSource!.partURL : EngineAudioCache.shared.newPartFileURL(for: key)
         }
         // Buffering until the first decoded chunk lands (streamResumed).
+        prepareCDNRecovery(for: resolved)
         sourceLoaded = true
         isBuffering = true
         currentPartURL = partURL
@@ -1299,7 +1314,7 @@ final class PlayerService: ObservableObject {
         PlaybackJournal.note("source ready id=\(track.id) after=\(milliseconds)ms quality=\(servedQuality ?? "?")")
     }
 
-    private func playRemoteSource(_ url: URL, for track: Track, from position: Double) {
+    private func playRemoteSource(_ url: URL, for track: Track, from position: Double, recovering: Bool = false) {
         prefetchTask?.cancel()
         prefetchTask = nil
         preparedSource = nil
@@ -1320,13 +1335,54 @@ final class PlayerService: ObservableObject {
         pendingQualityReload = false
         let quality = servedQuality.flatMap(AudioQuality.init) ?? AccountStore.shared.playbackQuality
         engine.startRemote(from: url, formatHint: currentFormatHint, at: progress,
-                           preserveSampleRate: quality.preservesSampleRate)
+                           preserveSampleRate: quality.preservesSampleRate, recovering: recovering)
         if isPlaying {
             engine.play(from: progress)
             scrobbleStartIfNeeded(track)
         }
         refreshSoundEffect()
         NowPlayingManager.shared.updateElapsed(progress, rate: 0)
+    }
+
+    private func prepareCDNRecovery(for source: ResolvedSource) {
+        guard !source.isTrial, let size = source.byteCount, size > 0,
+              duration > 0, !NeteaseCDNHost.playbackAlternates(for: source.url).isEmpty else { return }
+        cdnRecovery = CDNRecovery(size: size, bytesPerSecond: Double(size) / duration)
+    }
+
+    private func cancelCDNRecovery() {
+        cdnRecovery?.probe?.cancel()
+        cdnRecovery = nil
+    }
+
+    private func recoverSlowSource() {
+        guard let recovery = cdnRecovery, recovery.probe == nil, currentLocalURL == nil,
+              let original = currentRemoteURL, let track = currentTrack, isPlaying else { return }
+        if let replacement = recovery.replacement {
+            let position = livePlaybackTime
+            cancelCDNRecovery()
+            currentRemoteURL = replacement
+            PlaybackJournal.note("slow source switched id=\(track.id) host=\(replacement.host ?? "?") position=\(position)")
+            playRemoteSource(replacement, for: track, from: position, recovering: true)
+            return
+        }
+        guard .now >= recovery.nextProbe else { return }
+        let generation = resolveGeneration
+        let baseline = NeteaseCDNHost.preferred(for: original)
+        let size = recovery.size
+        let bytesPerSecond = recovery.bytesPerSecond
+        cdnRecovery?.nextProbe = .now.advanced(by: .seconds(30))
+        cdnRecovery?.probe = Task { [weak self] in
+            let replacement = await NeteaseCDNHost.fasterPlaybackURL(for: baseline, size: size,
+                                                                   bytesPerSecond: bytesPerSecond)
+            guard !Task.isCancelled, let self, generation == self.resolveGeneration,
+                  self.sourceLoaded, self.currentRemoteURL == original else { return }
+            self.cdnRecovery?.probe = nil
+            self.cdnRecovery?.replacement = replacement
+            // Leave a recovered stream playing. The verified route is ready
+            // if the same source empties the buffer again.
+            if replacement != nil, self.isBuffering { self.recoverSlowSource() }
+        }
     }
 
     private func playNativeSource(_ url: URL, for track: Track, quality: String?, duration sourceDuration: Double,
@@ -1360,11 +1416,20 @@ final class PlayerService: ObservableObject {
             handleItemEnded()
         case .streamStalled:
             if sourceLoaded {
+                let underrun = !isBuffering
+                if underrun {
+                    PlaybackJournal.note("stream stalled id=\(currentTrack?.id ?? 0) position=\(livePlaybackTime)")
+                }
                 isBuffering = true
                 NowPlayingManager.shared.updateElapsed(livePlaybackTime, rate: 0)
+                schedulePrefetch()
+                if underrun { recoverSlowSource() }
             }
         case .streamResumed:
             if sourceLoaded {
+                if isBuffering {
+                    PlaybackJournal.note("stream resumed id=\(currentTrack?.id ?? 0) position=\(livePlaybackTime)")
+                }
                 reportSourceReady()
                 isBuffering = false
                 if usingRemoteSource, let actualDuration = engine.duration, actualDuration > 0,
@@ -1373,8 +1438,8 @@ final class PlayerService: ObservableObject {
                     NowPlayingManager.shared.updateMetadata(for: track, duration: actualDuration)
                 }
                 NowPlayingManager.shared.updateElapsed(livePlaybackTime, rate: isPlaying ? 1 : 0)
-                // Give the current stream its first audio before the next
-                // track's prefetch starts competing for the connection.
+                // Prefetch starts once the current mirror is complete; range
+                // playback keeps bandwidth for the position being heard.
                 if prefetchTask == nil { schedulePrefetch() }
             }
         case .streamDownloadCompleted:
@@ -1382,7 +1447,7 @@ final class PlayerService: ObservableObject {
             let generation = resolveGeneration
             Task { [weak self] in
                 guard let final = try? await EngineAudioCache.shared.commitPartFile(for: key, from: part),
-                      let self, generation == self.resolveGeneration else { return }
+                      let self, generation == self.resolveGeneration, self.currentPartURL == part else { return }
                 self.currentLocalURL = final
                 // The progressive mirror just became a complete file: the words
                 // fetched at the start of the song now have something to sit by.
@@ -1404,6 +1469,7 @@ final class PlayerService: ObservableObject {
                       let self, session == NeteaseClient.shared.authenticationFingerprint else { return }
                 if self.currentPartURL == part { self.currentLocalURL = file }
                 if self.preparedSource?.partURL == part { self.prefetchedFile = file }
+                if self.currentPartURL == part { self.schedulePrefetch() }
             }
         case .preparedStreamFailed(_, let part, _):
             if preparedSource?.partURL == part {
@@ -1412,6 +1478,8 @@ final class PlayerService: ObservableObject {
             }
         case .streamFailed(let error):
             guard sourceLoaded else { return }
+            cdnRecovery?.probe?.cancel()
+            cdnRecovery?.probe = nil
             if usingRemoteSource {
                 // Keep the chosen position for an explicit retry. A range
                 // failure must not silently turn into a whole-file download.
@@ -1482,15 +1550,21 @@ final class PlayerService: ObservableObject {
 
     /// Fill the ordinary audio cache without changing queue order or playback.
     private func schedulePrefetch() {
+        // A prepared loader keeps downloading even when its PCM is suspended.
+        // Wait for the current file's mirror so two large Hi-Res transfers
+        // cannot split a connection that can sustain only one playing source.
+        let canPrefetch = !isBuffering && !usingRemoteSource
+            && (currentPartURL == nil || currentLocalURL != nil)
         // Keep an eligible in-flight preload intact when the current mirror
         // finishes or the queue publishes the same next song again.
-        if let target = autoAdvanceTarget(), !usesOfflineQueue, canReusePreparedSource(for: target) { return }
+        if canPrefetch, let target = autoAdvanceTarget(), !usesOfflineQueue,
+           canReusePreparedSource(for: target) { return }
         prefetchTask?.cancel()
         prefetchTask = nil
         preparedSource = nil
         engine.cancelPreparedStream()
         prefetchedFile = nil
-        guard !usesOfflineQueue, let target = autoAdvanceTarget(),
+        guard canPrefetch, !usesOfflineQueue, let target = autoAdvanceTarget(),
               target.id != currentTrack?.id || hasLocalFile else { return }
         let generation = resolveGeneration
         let quality = AccountStore.shared.playbackQuality
@@ -1578,6 +1652,7 @@ final class PlayerService: ObservableObject {
     private func playLocalFile(_ url: URL, lease: OfflinePlaybackLease?, for track: Track, generation: Int,
                                from position: TimeInterval = 0, quality: String? = nil) {
         consecutiveFailures = 0
+        cancelCDNRecovery()
         servedQuality = lease?.descriptor.identity.quality ?? quality
         currentCacheKey = nil
         currentRemoteURL = nil
@@ -1620,6 +1695,7 @@ final class PlayerService: ObservableObject {
     }
 
     private func stopForOffline() {
+        cancelCDNRecovery()
         engine.stop()
         loadedFile = nil
         sourceLoaded = false

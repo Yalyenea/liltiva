@@ -77,8 +77,10 @@ final class PlaybackEngine: @unchecked Sendable {
     private var startOffset: TimeInterval = 0
     private var lastKnownPosition: TimeInterval = 0
     private var pendingBuffers = 0
+    private var scheduledProgressiveDuration: TimeInterval = 0
     private var streamEnded = false
     private var streamStalled = false
+    private var streamRebuffering = false
     private let streamHighWater = 40
     private let streamLowWater = 10
     private var pauseDrain: DispatchWorkItem?
@@ -254,7 +256,7 @@ final class PlaybackEngine: @unchecked Sendable {
     /// A range-backed source can start at an uncached position without waiting
     /// for the bytes before it. Opening and decoding stay on the loader queue.
     func startRemote(from remote: URL, formatHint: String?, at seconds: TimeInterval,
-                     preserveSampleRate: Bool = false) {
+                     preserveSampleRate: Bool = false, recovering: Bool = false) {
         queue.async {
             self.resetLocked()
             self.cancelPreparedStreamLocked()
@@ -263,6 +265,7 @@ final class PlaybackEngine: @unchecked Sendable {
             self.startOffset = position
             self.lastKnownPosition = position
             self.streamStalled = true
+            self.streamRebuffering = recovering
             let loader = RemoteAudioLoader(remoteURL: remote, formatHint: formatHint,
                                            output: self.defaultStreamFormat, queue: self.queue,
                                            preserveSampleRate: preserveSampleRate, initialPosition: position)
@@ -285,11 +288,7 @@ final class PlaybackEngine: @unchecked Sendable {
             guard let self, let loader,
                   case .remote(let current) = self.source, current === loader else { return }
             self.scheduleBufferLocked(buffer)
-            if self.streamStalled {
-                self.streamStalled = false
-                self.emitLocked(.streamResumed)
-            }
-            self.startNodeIfNeededLocked()
+            self.resumeStreamIfReadyLocked()
             if self.pendingBuffers >= self.streamHighWater { loader.setDownloadSuspended(true) }
         }
         loader.onCompleted = { [weak self, weak loader] in
@@ -297,6 +296,7 @@ final class PlaybackEngine: @unchecked Sendable {
                   case .remote(let current) = self.source, current === loader else { return }
             self.streamEnded = true
             if self.pendingBuffers == 0 { self.handleFinishedLocked(generation: self.generation) }
+            else { self.resumeStreamIfReadyLocked() }
         }
         loader.onError = { [weak self, weak loader] error in
             guard let self, let loader,
@@ -354,6 +354,7 @@ final class PlaybackEngine: @unchecked Sendable {
             } else if case .stream(let current) = self.source, current === loader {
                 self.streamEnded = true
                 if self.pendingBuffers == 0 { self.handleFinishedLocked(generation: self.generation) }
+                else { self.resumeStreamIfReadyLocked() }
             }
         }
         loader.onError = { [weak self, weak loader] error in
@@ -370,13 +371,24 @@ final class PlaybackEngine: @unchecked Sendable {
     }
 
     private func acceptStreamBufferLocked(_ buffer: AVAudioPCMBuffer, loader: ProgressiveLoader) {
+        scheduledProgressiveDuration += Double(buffer.frameLength) / buffer.format.sampleRate
         scheduleBufferLocked(buffer)
+        resumeStreamIfReadyLocked()
+        if pendingBuffers >= streamHighWater { loader.setDownloadSuspended(true) }
+    }
+
+    private func resumeStreamIfReadyLocked() {
+        // Keep the first audio fast, but recover from an underrun with about
+        // five seconds in reserve instead of repeatedly playing half a second.
+        // A completed short tail can never reach that reserve and must drain.
+        guard pendingBuffers > 0,
+              !streamRebuffering || pendingBuffers >= streamLowWater || streamEnded else { return }
+        streamRebuffering = false
         if streamStalled {
             streamStalled = false
             emitLocked(.streamResumed)
         }
         startNodeIfNeededLocked()
-        if pendingBuffers >= streamHighWater { loader.setDownloadSuspended(true) }
     }
 
     func play(from seconds: TimeInterval) {
@@ -461,8 +473,10 @@ final class PlaybackEngine: @unchecked Sendable {
         startOffset = 0
         lastKnownPosition = 0
         pendingBuffers = 0
+        scheduledProgressiveDuration = 0
         streamEnded = false
         streamStalled = false
+        streamRebuffering = false
     }
 
     private func cancelPauseDrainLocked() {
@@ -506,8 +520,10 @@ final class PlaybackEngine: @unchecked Sendable {
         soundEqualizer.reset()
         soundRenderer.node.reset()
         pendingBuffers = 0
+        scheduledProgressiveDuration = 0
         streamEnded = false
         streamStalled = false
+        streamRebuffering = false
         startOffset = seconds
         lastKnownPosition = seconds
     }
@@ -551,7 +567,14 @@ final class PlaybackEngine: @unchecked Sendable {
                 guard self.pendingBuffers == 0, self.wantsPlayback else { return }
                 if self.streamEnded { self.handleFinishedLocked(generation: scheduledGeneration) }
                 else if !self.streamStalled {
-                    if case .remote = self.source { self.player.pause() }
+                    switch self.source {
+                    case .stream, .remote:
+                        // Empty playing nodes advance through silence. Pause
+                        // without discarding scheduled audio or its timeline.
+                        self.player.pause()
+                        self.streamRebuffering = true
+                    case .none, .file, .convertedFile: break
+                    }
                     self.streamStalled = true
                     self.emitLocked(.streamStalled)
                 }
@@ -577,9 +600,13 @@ final class PlaybackEngine: @unchecked Sendable {
 
     private func startNodeIfNeededLocked(attempt: Int = 0) {
         guard wantsPlayback, !isPaused, engine.isRunning, !player.isPlaying else { return }
+        guard !streamRebuffering else { return }
         // An empty playing node advances its clock while HTTP is still
-        // buffering. Start the range source only after its first PCM arrives.
-        if case .remote = source, pendingBuffers == 0 { return }
+        // buffering. Start either stream only after its first PCM arrives.
+        switch source {
+        case .stream, .remote: guard pendingBuffers > 0 else { return }
+        case .none, .file, .convertedFile: break
+        }
         // CoreAudio can report the engine running before the player's first
         // IO cycle. Re-check intent before retrying its Objective-C exception.
         guard let exception = KumoneCatchException({ self.player.play() }) else { return }
@@ -597,6 +624,7 @@ final class PlaybackEngine: @unchecked Sendable {
 
     private func positionLocked() -> TimeInterval {
         if let nativePlayback { return nativePlayback.position }
+        if streamRebuffering { return lastKnownPosition }
         if case .remote = source, streamStalled { return lastKnownPosition }
         guard wantsPlayback, !isPaused,
               let time = player.lastRenderTime, time.isSampleTimeValid || time.isHostTimeValid,
@@ -613,7 +641,9 @@ final class PlaybackEngine: @unchecked Sendable {
         case .none: return nil
         case .file(let file): return Double(file.length) / file.processingFormat.sampleRate
         case .convertedFile(let feeder): return feeder.duration
-        case .stream(let loader): return loader.estimatedDuration
+        case .stream(let loader):
+            // At EOF the complete PCM schedule gives the end position without a bitrate estimate.
+            return streamEnded ? startOffset + scheduledProgressiveDuration : loader.estimatedDuration
         case .remote(let loader): return loader.estimatedDuration
         }
     }
