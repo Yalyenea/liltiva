@@ -11,7 +11,7 @@ struct RecentsView: View {
 
     var body: some View {
         TrackListScrollView(trackIDs: records.map { $0.song.id }, style: .full, spacing: 14,
-                            headerHeight: 142, playCollection: playCollection) {
+                            playCollection: playCollection) {
             VStack(alignment: .leading, spacing: 14) {
                 SongCollectionPageHeading(title: String(localized: "最近播放"), systemImage: "clock") {
                     EmptyView()
@@ -133,7 +133,7 @@ struct CloudView: View {
         let tracks = self.tracks
         let displayed = model.loadedScope == account.offlineScope ? model.tracks(matching: filter) : []
         TrackListScrollView(trackIDs: displayed.map(\.id), style: .full, spacing: 14,
-                            headerHeight: 142, playCollection: playCollection) {
+                            playCollection: playCollection) {
             VStack(alignment: .leading, spacing: 14) {
                 SongCollectionPageHeading(title: String(localized: "音乐云盘"), subtitle: sizeInfo,
                                           systemImage: "icloud") {

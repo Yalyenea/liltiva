@@ -43,6 +43,22 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     }
 }
 
+enum BackgroundTrackNotice: String, CaseIterable {
+    case off, everyChange, manualOnly
+
+    var displayName: String {
+        switch self {
+        case .off: return String(localized: "关闭")
+        case .everyChange: return String(localized: "每次切歌")
+        case .manualOnly: return String(localized: "仅主动切歌")
+        }
+    }
+
+    func allows(userInitiated: Bool) -> Bool {
+        self == .everyChange || (self == .manualOnly && userInitiated)
+    }
+}
+
 /// What to show above Japanese lyrics.
 enum LyricsAnnotation: String, CaseIterable, Identifiable {
     case off
@@ -104,6 +120,7 @@ final class SettingsManager: ObservableObject {
         static let volume = "settings.volume"
         static let fmMode = "settings.fmMode"
         static let desktopLyrics = "settings.showDesktopLyrics"
+        static let backgroundTrackNotice = "settings.backgroundTrackNotice"
         static let audioCacheLimit = "settings.audioCacheLimit"
         static let outputDevice = "settings.outputDeviceUID"
         static let desktopLyricsCentered = "settings.desktopLyricsCentered"
@@ -222,6 +239,10 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(showDesktopLyrics, forKey: Keys.desktopLyrics) }
     }
 
+    @Published var backgroundTrackNotice: BackgroundTrackNotice {
+        didSet { UserDefaults.standard.set(backgroundTrackNotice.rawValue, forKey: Keys.backgroundTrackNotice) }
+    }
+
     /// Audio cache LRU limit in bytes; 0 = unlimited. AudioCache reads the
     /// same defaults key at startup and receives changes from here.
     @Published var audioCacheLimit: Int64 {
@@ -306,6 +327,7 @@ final class SettingsManager: ObservableObject {
             ?? (defaults.bool(forKey: Keys.showRomaji) ? .romaji : .off)
         verbatimLyrics = defaults.object(forKey: Keys.verbatimLyrics) as? Bool ?? true
         showDesktopLyrics = defaults.object(forKey: Keys.desktopLyrics) as? Bool ?? false
+        backgroundTrackNotice = defaults.string(forKey: Keys.backgroundTrackNotice).flatMap(BackgroundTrackNotice.init) ?? .off
         audioCacheLimit = (defaults.object(forKey: Keys.audioCacheLimit) as? Int64)
             ?? Self.defaultAudioCacheLimit
         outputDeviceUID = defaults.string(forKey: Keys.outputDevice) ?? ""

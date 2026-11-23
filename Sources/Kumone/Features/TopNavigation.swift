@@ -58,12 +58,13 @@ struct MainWindowHeader: View {
 
     var body: some View {
         GeometryReader { geometry in
-            HStack(spacing: 12) {
+            let windowWidth = geometry.size.width + MainWindowTitlebar.leadingInset
+            HStack(spacing: NavigationBarLayout.headerSpacing(windowWidth: windowWidth)) {
                 NavigationHistoryButtons(navigation: navigation)
                 Spacer(minLength: 0)
                 TopNavigationBar(
                     selection: $selection,
-                    windowWidth: geometry.size.width + MainWindowTitlebar.leadingInset
+                    windowWidth: windowWidth
                 ) { path.appendIfNotCurrent(.search($0)) }
                 Spacer(minLength: 0)
                 NavigationMenuButton(selection: $selection)
@@ -114,15 +115,21 @@ struct NavigationBarLayout {
     let width: CGFloat
     let searchWidth: CGFloat
     let tabsWidth: CGFloat
+    let spacing: CGFloat
+
+    static func headerSpacing(windowWidth: CGFloat) -> CGFloat {
+        windowWidth < 560 ? 6 : 12
+    }
 
     init(windowWidth: CGFloat, tabsWidth: CGFloat, searchExpanded: Bool = false) {
-        // Reserve room for window controls, both history buttons and account
-        // actions, including their spacing at the minimum window width.
-        width = max(0, windowWidth - 300)
-        searchWidth = min(200, max(80, width * 0.28))
-        // Reserve only the search icon until its field is actually expanded.
+        let compact = windowWidth < 560
+        // The compact accessory reserves 76pt for traffic lights, 106pt for
+        // the four outer buttons, 12pt of padding and five 6pt gaps.
+        width = compact ? min(260, max(0, windowWidth - 224)) : windowWidth - 300
+        searchWidth = compact ? width : min(200, max(80, width * 0.28))
+        spacing = compact ? (searchExpanded ? 0 : 8) : 18
         let searchReservation = searchExpanded ? searchWidth : 24
-        self.tabsWidth = min(tabsWidth, max(0, width - searchReservation - 18))
+        self.tabsWidth = min(tabsWidth, max(0, width - searchReservation - spacing))
     }
 }
 
@@ -146,12 +153,17 @@ struct TopNavigationBar: View {
         let layout = NavigationBarLayout(windowWidth: windowWidth, tabsWidth: tabsWidth,
                                          searchExpanded: searchExpanded)
 
-        HStack(spacing: 18) {
+        HStack(spacing: layout.spacing) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     HStack(spacing: 18) {
                         ForEach(Array(pages.enumerated()), id: \.element) { index, page in
-                            tab(page, index: index).id(page)
+                            tab(page, index: index)
+                                .modifier(WholeNavigationTab(viewportWidth: windowWidth < 560 ? layout.tabsWidth : nil))
+                                .keyboardShortcut(index < 9
+                                    ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                                    : nil)
+                                .id(page)
                         }
                     }
                     .fixedSize()
@@ -161,6 +173,8 @@ struct TopNavigationBar: View {
                 }
                 .scrollIndicators(.never)
                 .frame(width: layout.tabsWidth)
+                .coordinateSpace(name: WholeNavigationTab.viewport)
+                .accessibilityHidden(layout.tabsWidth == 0)
                 .onChange(of: selection) { _, page in
                     proxy.scrollTo(page, anchor: .center)
                 }
@@ -183,12 +197,32 @@ struct TopNavigationBar: View {
         }
         .buttonStyle(.plain)
         .noFocusRing()
-        .keyboardShortcut(index < 9
-            ? KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
-            : nil)
         .help(Text(page.title) + Text(index < 9 ? "  ⌘\(index + 1)" : ""))
         .accessibilityLabel(page.title)
         .accessibilityAddTraits(selection == page ? .isSelected : [])
+    }
+}
+
+private struct WholeNavigationTab: ViewModifier {
+    static let viewport = "navigationTabViewport"
+    let viewportWidth: CGFloat?
+    @State private var fits = false
+
+    func body(content: Content) -> some View {
+        if let viewportWidth {
+            // Keep every button in the scroll view for ⌘1…9 and scrollTo;
+            // only complete labels should appear or intercept clicks at the edges.
+            content
+                .opacity(fits ? 1 : 0)
+                .allowsHitTesting(fits)
+                .accessibilityHidden(!fits)
+                .onGeometryChange(for: Bool.self) { proxy in
+                    let bounds = proxy.frame(in: .named(Self.viewport))
+                    return bounds.minX >= -0.5 && bounds.maxX <= viewportWidth + 0.5
+                } action: { fits = $0 }
+        } else {
+            content
+        }
     }
 }
 

@@ -45,12 +45,10 @@ final class TrackSwipePresentation: ObservableObject {
     @Published private(set) var opacity = 1.0
 
     private var transitionTask: Task<Void, Never>?
-    private var isCommitting = false
     private var pendingDirection: TrackSwipeDirection?
-    private var reducesMotion = false
 
     func follow(_ distance: CGFloat, reduceMotion: Bool) {
-        guard !isCommitting, !reduceMotion else { return }
+        guard !reduceMotion else { return }
         transitionTask?.cancel()
         transitionTask = nil
         offset = min(max(distance * 0.25, -36), 36)
@@ -58,7 +56,6 @@ final class TrackSwipePresentation: ObservableObject {
     }
 
     func settle() {
-        guard !isCommitting else { return }
         withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
             offset = 0
             opacity = 1
@@ -66,44 +63,28 @@ final class TrackSwipePresentation: ObservableObject {
     }
 
     func commit(_ direction: TrackSwipeDirection, reduceMotion: Bool,
-                changeTrack: @escaping () -> Bool) {
-        guard !isCommitting else { return }
+                changeTrack: () -> Bool) {
         transitionTask?.cancel()
-        pendingDirection = direction
-        reducesMotion = reduceMotion
+        transitionTask = nil
+        pendingDirection = reduceMotion ? nil : direction
+        // Advance on contact so shortcuts and later swipes see the new queue
+        // position even when the preceding artwork is still animating.
+        let changed = changeTrack()
         if reduceMotion {
-            _ = changeTrack()
-            pendingDirection = nil
+            reset()
+        } else if changed {
+            trackDidChange()
+        } else {
+            // Previous may just restart the song. FM and offline lookup may
+            // publish the next track later, so leave its content visible.
+            if direction == .previous { pendingDirection = nil }
             settle()
-            return
-        }
-
-        isCommitting = true
-        withAnimation(.easeIn(duration: 0.12)) {
-            offset = direction.sign * 64
-            opacity = 0
-        }
-        transitionTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled, let self else { return }
-            let changed = changeTrack()
-            self.isCommitting = false
-            self.transitionTask = nil
-            if changed {
-                self.trackDidChange()
-            } else {
-                // Previous may only restart the song; FM, offline lookup and
-                // an audio hand-over can publish the new track later.
-                if direction == .previous { self.pendingDirection = nil }
-                self.settle()
-            }
         }
     }
 
     func trackDidChange() {
-        guard !isCommitting, let direction = pendingDirection else { return }
+        guard let direction = pendingDirection else { return }
         pendingDirection = nil
-        guard !reducesMotion else { return }
         transitionTask?.cancel()
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
@@ -126,7 +107,6 @@ final class TrackSwipePresentation: ObservableObject {
     func reset() {
         transitionTask?.cancel()
         transitionTask = nil
-        isCommitting = false
         pendingDirection = nil
         offset = 0
         opacity = 1
@@ -307,7 +287,7 @@ struct TrackpadTrackSwipe: NSViewRepresentable {
             guard !event.phase.isEmpty else { return event }
             // Let scroll views finish any tracking begun before axis locking.
             if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
-                if !adjustsVolume { onSlideEnded?() }
+                if !adjustsVolume, !state.didTrigger { onSlideEnded?() }
                 if event.phase.contains(.cancelled) { startedInside = false }
                 return event
             }

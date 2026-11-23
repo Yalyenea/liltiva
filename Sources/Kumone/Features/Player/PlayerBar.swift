@@ -6,37 +6,51 @@ struct PlayerBar: View {
     @EnvironmentObject private var settings: SettingsManager
     @EnvironmentObject private var account: AccountStore
     @ObservedObject private var shortcuts = ShortcutManager.shared
+    @ObservedObject private var floatingPlayer = FloatingPlayerController.shared
     @Environment(\.openLogin) private var openLogin
     @State private var showsSoundEffects = false
     @State private var soundEffectsHeight: CGFloat = 440
     @State private var showsQuality = false
     @State private var addToPlaylistTrack: Track?
+    @State private var compactPanel: CompactPanel?
+
+    private enum CompactPanel: Int, Identifiable {
+        case quality, soundEffects, output
+        var id: Self { self }
+    }
 
     var body: some View {
         GeometryReader { proxy in
-            let compact = proxy.size.width < 640
-            let diameter: CGFloat = compact ? 26 : 32
-            let gap: CGFloat = compact ? 6 : 10
-            let transportWidth = diameter * 4 + 36 + gap * 4
-            let sideWidth = min(280, max(0, (proxy.size.width - transportWidth) / 2 - 20))
-
-            // Reserve equal side regions around the transport. Even the
-            // narrow layout keeps every action visible and Play centred.
-            ZStack {
-                HStack(spacing: 0) {
-                    songInfoSection(compact: compact, diameter: diameter)
-                        .trackSwipeContent(scale: 0.4)
-                        .frame(width: sideWidth, alignment: .leading)
+            if proxy.size.width < 720 {
+                HStack(spacing: 8) {
+                    songInfoSection(compact: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .clipped()
-                    Spacer(minLength: 0)
-                    optionsSection(compact: compact, diameter: diameter,
-                                   showsQualityTitle: proxy.size.width >= 1000)
-                        .frame(width: sideWidth, alignment: .trailing)
+                    transportControls(compact: true)
+                    compactMenu
+                    VolumeControl(showsVolume: $showsVolume)
                 }
                 .padding(.horizontal, 12)
-                transportControls(diameter: diameter, gap: gap)
+                .frame(maxHeight: .infinity)
+            } else {
+                // Equal side regions keep the wide transport centred independently of the title.
+                let transportWidth: CGFloat = 32 * 4 + 36 + 10 * 4
+                let sideWidth = min(290, (proxy.size.width - transportWidth) / 2 - 20)
+                ZStack {
+                    HStack(spacing: 0) {
+                        songInfoSection(compact: false)
+                            .frame(width: sideWidth, alignment: .leading)
+                            .clipped()
+                        Spacer(minLength: 0)
+                        optionsSection(gap: proxy.size.width < 800 ? 2 : 6,
+                                       showsQualityTitle: proxy.size.width >= 1000)
+                            .frame(width: sideWidth, alignment: .trailing)
+                    }
+                    .padding(.horizontal, 12)
+                    transportControls(compact: false)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(height: Theme.Layout.playerBarHeight)
         .trackSwipeNavigation()
@@ -59,7 +73,7 @@ struct PlayerBar: View {
         }
     }
 
-    private func songInfoSection(compact: Bool, diameter: CGFloat) -> some View {
+    private func songInfoSection(compact: Bool) -> some View {
         HStack(spacing: compact ? 5 : 8) {
             artworkButton(size: compact ? 32 : 40)
             VStack(alignment: .leading, spacing: 2) {
@@ -73,21 +87,23 @@ struct PlayerBar: View {
                     .help(player.currentTrack?.artistNames ?? "Liltiva")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let track = player.currentTrack {
+            if !compact, let track = player.currentTrack {
                 HStack(spacing: 2) {
-                    LikeButton(trackID: track.id, size: compact ? 14 : 16, diameter: diameter)
+                    LikeButton(trackID: track.id, size: 16)
 
-                    PlayerIconButton(icon: "rectangle.stack.badge.plus", size: compact ? 13 : 15,
-                                     diameter: diameter) {
-                        guard account.isLoggedIn else { return openLogin() }
-                        addToPlaylistTrack = track
-                    }
-                    .help("收藏到歌单…")
-                    .accessibilityLabel("收藏到歌单…")
+                    PlayerIconButton(icon: "rectangle.stack.badge.plus", size: 15) { addToPlaylist(track) }
+                        .help("收藏到歌单…")
+                        .accessibilityLabel("收藏到歌单…")
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
         }
+        .trackSwipeContent(scale: 0.4)
+    }
+
+    private func addToPlaylist(_ track: Track) {
+        guard account.isLoggedIn else { return openLogin() }
+        addToPlaylistTrack = track
     }
 
     private func artworkButton(size: CGFloat) -> some View {
@@ -106,9 +122,10 @@ struct PlayerBar: View {
         .accessibilityLabel(player.showNowPlaying ? "收起播放页" : "打开播放页")
     }
 
-    private func transportControls(diameter: CGFloat, gap: CGFloat) -> some View {
-        HStack(spacing: gap) {
-            PlaybackModeButton(diameter: diameter)
+    private func transportControls(compact: Bool) -> some View {
+        let diameter: CGFloat = compact ? 28 : 32
+        return HStack(spacing: compact ? 4 : 10) {
+            if !compact { PlaybackModeButton(diameter: diameter) }
 
             PlayerIconButton(icon: player.isFMMode ? "trash" : "backward.end.fill",
                              size: 17, diameter: diameter) {
@@ -128,14 +145,19 @@ struct PlayerBar: View {
             .accessibilityLabel("下一首")
             .disabled(!player.hasCurrentTrack)
 
-            PlayerIconButton(icon: "list.bullet", size: 16, diameter: diameter,
-                             isActive: player.activePanel == .queue,
-                             disabled: player.isFMMode || !player.hasCurrentTrack) {
-                player.activePanel = player.activePanel == .queue ? nil : .queue
+            if !compact {
+                PlayerIconButton(icon: "list.bullet", size: 16, diameter: diameter,
+                                 isActive: player.activePanel == .queue,
+                                 disabled: player.isFMMode || !player.hasCurrentTrack,
+                                 action: toggleQueue)
+                    .controlHint(String(localized: "播放队列"))
+                    .accessibilityLabel("播放队列")
             }
-            .controlHint(String(localized: "播放队列"))
-            .accessibilityLabel("播放队列")
         }
+    }
+
+    private func toggleQueue() {
+        player.activePanel = player.activePanel == .queue ? nil : .queue
     }
 
     private var playPauseButton: some View {
@@ -157,8 +179,9 @@ struct PlayerBar: View {
         .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
     }
 
-    private func optionsSection(compact: Bool, diameter: CGFloat, showsQualityTitle: Bool) -> some View {
-        HStack(spacing: compact ? 1 : 6) {
+    private func optionsSection(gap: CGFloat, showsQualityTitle: Bool) -> some View {
+        let diameter: CGFloat = 32
+        return HStack(spacing: gap) {
             PlayerIconButton(icon: "text.bubble", size: 14, diameter: diameter,
                              isActive: player.activePanel == .comments, disabled: !player.hasCurrentTrack) {
                 shortcuts.executeAction(.toggleComments)
@@ -174,9 +197,63 @@ struct PlayerBar: View {
             }
             .controlHint(String(localized: "桌面歌词"))
             .accessibilityLabel("桌面歌词")
+            PlayerIconButton(icon: "pip", size: 16, diameter: diameter,
+                             isActive: floatingPlayer.isPresented, action: floatingPlayer.toggle)
+                .controlHint(String(localized: "悬浮播放器"))
+                .accessibilityLabel("悬浮播放器")
             RoutePickerButton(diameter: diameter, glyphSize: 16,
                               tint: .primary, background: .clear)
             VolumeControl(diameter: diameter, showsVolume: $showsVolume)
+        }
+    }
+
+    private var compactMenu: some View {
+        Menu {
+            if let track = player.currentTrack {
+                let liked = account.isLiked(track.id)
+                Button {
+                    Task { await account.toggleLike(trackID: track.id) }
+                } label: {
+                    Label(liked ? "取消喜欢" : "喜欢", systemImage: liked ? "heart.fill" : "heart")
+                }
+                Button("收藏到歌单…", systemImage: "rectangle.stack.badge.plus") { addToPlaylist(track) }
+                Divider()
+            }
+            Menu("播放顺序", systemImage: "arrow.right.arrow.left") { PlaybackModeOptions() }
+            Button("播放队列", systemImage: "list.bullet", action: toggleQueue)
+                .disabled(player.isFMMode || !player.hasCurrentTrack)
+            Button("评论", systemImage: "text.bubble") { shortcuts.executeAction(.toggleComments) }
+                .disabled(!player.hasCurrentTrack)
+            Divider()
+            Toggle("悬浮播放器", isOn: Binding(get: { floatingPlayer.isPresented },
+                                            set: { _ in floatingPlayer.toggle() }))
+            Toggle("桌面歌词", isOn: $settings.showDesktopLyrics)
+            Button("播放音质", systemImage: "waveform") { compactPanel = .quality }
+            Button("音效", systemImage: "slider.horizontal.3") { compactPanel = .soundEffects }
+            Button("输出设备", systemImage: "airplayaudio") { compactPanel = .output }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 28, height: 32)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("更多播放选项")
+        .accessibilityLabel("更多播放选项")
+        .popover(item: $compactPanel, arrowEdge: .top) { panel in
+            Group {
+                switch panel {
+                case .quality:
+                    AudioQualityPanel { compactPanel = nil }
+                case .soundEffects:
+                    soundEffectsPanel { compactPanel = nil }
+                case .output:
+                    OutputDevicePanel(controller: .shared) { compactPanel = nil }
+                }
+            }
+            .popupSurface()
         }
     }
 
@@ -231,19 +308,21 @@ struct PlayerBar: View {
         .accessibilityIdentifier("sound-effect-menu")
         .accessibilityValue(player.selectedSoundEffectName)
         .popover(isPresented: $showsSoundEffects, arrowEdge: .top) {
-            ScrollView {
-                SoundEffectPanel(onLogin: {
-                    showsSoundEffects = false
-                    openLogin()
-                })
-                .padding(8)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { soundEffectsHeight = $0 }
-            }
-            // Short catalogs fit their content; long catalogs and expanded
-            // preferences scroll within the same compact popup.
-            .frame(width: 360, height: min(soundEffectsHeight, 440))
-            .popupSurface()
+            soundEffectsPanel { showsSoundEffects = false }.popupSurface()
         }
+    }
+
+    private func soundEffectsPanel(dismiss: @escaping () -> Void) -> some View {
+        ScrollView {
+            SoundEffectPanel(onLogin: {
+                dismiss()
+                openLogin()
+            })
+            .padding(8)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { soundEffectsHeight = $0 }
+        }
+        // Expanded preferences scroll inside the panel even on short windows.
+        .frame(width: 360, height: min(soundEffectsHeight, 440))
     }
 }
 
@@ -314,7 +393,6 @@ private struct AudioQualityPanel: View {
 private struct PlaybackModeButton: View {
     let diameter: CGFloat
     @EnvironmentObject private var player: PlayerService
-    @Environment(\.openLogin) private var openLogin
     @State private var isHovering = false
 
     private var mode: PlaybackMode { player.playbackMode }
@@ -355,23 +433,7 @@ private struct PlaybackModeButton: View {
         .accessibilityValue(currentTitle)
         .accessibilityIdentifier("playback-order-button")
         .controlHint(String(localized: "播放顺序：\(currentTitle)"))
-        .contextMenu {
-            ForEach(PlaybackMode.allCases, id: \.self) { mode in
-                Toggle(mode.displayName, isOn: Binding(
-                    get: { !player.isHeartbeatMode && !player.isFMMode && player.playbackMode == mode },
-                    set: { _ in player.setPlaybackMode(mode) }))
-                    .disabled(player.isFMMode)
-            }
-            Divider()
-            Toggle("心动模式", isOn: Binding(
-                get: { player.isHeartbeatMode },
-                set: { _ in
-                    guard AccountStore.shared.isLoggedIn else { return openLogin() }
-                    player.play(context: .heartbeat)
-                }))
-                .disabled(player.isStartingHeartbeat)
-                .accessibilityIdentifier("heartbeat-playback-option")
-        }
+        .contextMenu { PlaybackModeOptions() }
     }
 
     private var arrows: Path {
@@ -407,6 +469,30 @@ private struct PlaybackModeButton: View {
                 break // These modes use their system symbols above.
             }
         }
+    }
+}
+
+private struct PlaybackModeOptions: View {
+    @EnvironmentObject private var player: PlayerService
+    @EnvironmentObject private var account: AccountStore
+    @Environment(\.openLogin) private var openLogin
+
+    var body: some View {
+        ForEach(PlaybackMode.allCases, id: \.self) { mode in
+            Toggle(mode.displayName, isOn: Binding(
+                get: { !player.isHeartbeatMode && !player.isFMMode && player.playbackMode == mode },
+                set: { _ in player.setPlaybackMode(mode) }))
+                .disabled(player.isFMMode)
+        }
+        Divider()
+        Toggle("心动模式", isOn: Binding(
+            get: { player.isHeartbeatMode },
+            set: { _ in
+                guard account.isLoggedIn else { return openLogin() }
+                player.play(context: .heartbeat)
+            }))
+            .disabled(player.isStartingHeartbeat)
+            .accessibilityIdentifier("heartbeat-playback-option")
     }
 }
 

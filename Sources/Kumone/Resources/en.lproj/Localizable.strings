@@ -332,6 +332,8 @@
 "更多" = "More";
 "在歌单内查找" = "Search in Playlist";
 "排序方式" = "Sort By";
+"歌单原序" = "Playlist Order";
+"歌单倒序" = "Reverse Playlist Order";
 "添加时间（由新到旧）" = "Date Added (Newest First)";
 "添加时间（由旧到新）" = "Date Added (Oldest First)";
 "歌曲名" = "Song Name";
@@ -748,3 +750,11 @@
 "心动模式暂时不可用，请稍后重试" = "Heartbeat Mode is unavailable. Try again shortly.";
 
 "播放当前歌单" = "Play Current Playlist";
+"切歌提示" = "Track Changes";
+"后台显示" = "Show in Background";
+"每次切歌" = "Every Track Change";
+"仅主动切歌" = "When I Change Tracks";
+"悬浮播放器" = "Mini Player";
+"关闭悬浮播放器" = "Close Mini Player";
+"置顶悬浮播放器" = "Keep Mini Player on Top";
+"取消置顶悬浮播放器" = "Unpin Mini Player";

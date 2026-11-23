@@ -99,6 +99,19 @@ final class LyricsCursor: ObservableObject {
     @Published var activeIndex: Int?
 }
 
+struct PlaybackTrackChange {
+    let track: Track
+    let userInitiated: Bool
+
+    init?(previousID: Int?, track: Track, userInitiated: Bool) {
+        // An initial selection, repeat-one or a resume from checkpoint has no
+        // preceding *different* song, even if its metadata was refreshed.
+        guard let previousID, previousID != track.id else { return nil }
+        self.track = track
+        self.userInitiated = userInitiated
+    }
+}
+
 @MainActor
 final class PlayerService: ObservableObject {
     static let shared = PlayerService()
@@ -110,6 +123,7 @@ final class PlayerService: ObservableObject {
     @Published private(set) var playNextList: [Track] = []
     @Published private(set) var currentIndex = -1
     @Published private(set) var currentTrack: Track?
+    let trackChanges = PassthroughSubject<PlaybackTrackChange, Never>()
     private var playbackAccountID: Int?
     @Published private(set) var source: PlaySource = .none
     @Published private(set) var isPlaying = false
@@ -305,8 +319,7 @@ final class PlayerService: ObservableObject {
     /// Held while a downloaded file plays, so the download
     /// cannot be deleted from under it.
     private var offlinePlaybackLease: OfflinePlaybackLease?
-    private var offlineScan: Task<Void, Never>?
-    private var offlineScanID = UUID()
+    private let navigation = PlaybackNavigationQueue()
     private var networkState = DownloadNetworkState.unknown
     private var networkObservation: AnyCancellable?
     private var offlineActivatedScope: String?
@@ -438,14 +451,14 @@ final class PlayerService: ObservableObject {
             }
             currentIndex = 0
         }
-        startPlaying(activeQueue[currentIndex])
+        startPlaying(activeQueue[currentIndex], userInitiated: true)
     }
 
     func playTrack(_ track: Track) {
         cancelContextPlayback()
         if let idx = activeQueue.firstIndex(where: { $0.id == track.id }) {
             currentIndex = idx
-            startPlaying(track)
+            startPlaying(track, userInitiated: true)
         } else {
             play(tracks: [track], source: .none)
         }
@@ -471,7 +484,7 @@ final class PlayerService: ObservableObject {
         } else if !sourceLoaded {
             // Only a pending quality change continues the existing listening
             // session; a restored session keeps the normal playback-start behavior.
-            startPlaying(track, resumeAt: progress, continuingCurrentTrack: pendingQualityReload)
+            startPlaying(track, userInitiated: true, resumeAt: progress, continuingCurrentTrack: pendingQualityReload)
             return
         } else if enginePaused {
             engine.resume()
@@ -499,7 +512,7 @@ final class PlayerService: ObservableObject {
         let continuingCurrentTrack = isPlaying || sourceLoaded || pendingQualityReload
         // A paused player only discards the old source. Resolving on the next
         // play press avoids a background load unexpectedly resuming playback.
-        startPlaying(track, resumeAt: livePlaybackTime,
+        startPlaying(track, userInitiated: true, resumeAt: livePlaybackTime,
                      continuingCurrentTrack: true, autoplay: isPlaying)
         pendingQualityReload = continuingCurrentTrack
     }
@@ -688,7 +701,16 @@ final class PlayerService: ObservableObject {
     }
 
     func previous() {
+        if navigation.task != nil {
+            guard !isFMMode else { return }
+            navigation.append { self.selectPrevious() }
+            return
+        }
         cancelContextPlayback()
+        selectPrevious()
+    }
+
+    private func selectPrevious() {
         if isFMMode { return }
         if progress > 4 || activeQueue.isEmpty {
             seek(to: 0)
@@ -703,7 +725,7 @@ final class PlayerService: ObservableObject {
             idx = activeQueue.count - 1
         }
         currentIndex = idx
-        startPlaying(activeQueue[idx])
+        startPlaying(activeQueue[idx], userInitiated: true)
     }
 
     /// Recomputes the current lyric line, publishing only on a change.
@@ -746,7 +768,7 @@ final class PlayerService: ObservableObject {
         } else if !sourceLoaded, let track = currentTrack {
             // Replace an unresolved request too, or it would later start at
             // the position captured before this drag.
-            startPlaying(track, resumeAt: seconds, continuingCurrentTrack: true, autoplay: isPlaying)
+            startPlaying(track, userInitiated: true, resumeAt: seconds, continuingCurrentTrack: true, autoplay: isPlaying)
         } else {
             engine.seek(to: seconds)
         }
@@ -809,12 +831,12 @@ final class PlayerService: ObservableObject {
         cancelContextPlayback()
         if let nextIdx = playNextList.firstIndex(where: { $0.id == track.id }) {
             playNextList.removeSubrange(0...nextIdx)
-            startPlaying(track)
+            startPlaying(track, userInitiated: true)
             return
         }
         if let idx = activeQueue.firstIndex(where: { $0.id == track.id }) {
             currentIndex = idx
-            startPlaying(track)
+            startPlaying(track, userInitiated: true)
         }
     }
 
@@ -846,7 +868,7 @@ final class PlayerService: ObservableObject {
             currentIndex = offset
         case .fm: return
         }
-        startPlaying(selected.track)
+        startPlaying(selected.track, userInitiated: true)
     }
 
     /// Removes the row itself: a repeated song leaves the occurrence the
@@ -883,8 +905,8 @@ final class PlayerService: ObservableObject {
     // MARK: - Personal FM
 
     func startFM() {
-        cancelContextPlayback()
         guard !isFMMode || !isPlaying else { return }
+        cancelContextPlayback()
         isHeartbeatMode = false
         recordRecent(.fm)
         isFMMode = true
@@ -895,26 +917,27 @@ final class PlayerService: ObservableObject {
         playNextList = []
         currentIndex = -1
         source = .none
-        Task { [generation = contextPlayGeneration] in await fmAdvance(generation: generation) }
+        navigation.append { [generation = contextPlayGeneration] in
+            await self.fmAdvance(generation: generation, userInitiated: true)
+        }
     }
 
     func fmNext() {
-        cancelContextPlayback()
         guard isFMMode else { return }
-        Task { [generation = contextPlayGeneration] in await fmAdvance(generation: generation) }
+        next()
     }
 
     func fmTrash() {
-        cancelContextPlayback()
         guard isFMMode, let track = currentTrack else { return }
-        Task { [generation = contextPlayGeneration] in
-            await fmAdvance(generation: generation)
-            guard isFMMode, generation == contextPlayGeneration else { return }
+        if navigation.task == nil { cancelContextPlayback() }
+        navigation.append { [self, generation = contextPlayGeneration] in
+            await fmAdvance(generation: generation, userInitiated: true)
+            guard !Task.isCancelled, isFMMode, generation == contextPlayGeneration else { return }
             try? await NeteaseAPI.fmTrash(id: track.id)
         }
     }
 
-    private func fmAdvance(generation: Int) async {
+    private func fmAdvance(generation: Int, userInitiated: Bool) async {
         let scope = AccountStore.shared.offlineScope
         let session = NeteaseClient.shared.authenticationFingerprint
         func isCurrent() -> Bool {
@@ -924,7 +947,7 @@ final class PlayerService: ObservableObject {
         }
         guard isCurrent() else { return }
         if usesOfflineQueue {
-            advanceOffline()
+            await advanceOffline(userInitiated: userInitiated)
             return
         }
         if fmUpcoming.isEmpty {
@@ -948,7 +971,7 @@ final class PlayerService: ObservableObject {
         guard isCurrent(), !fmUpcoming.isEmpty else { return }
         let track = fmUpcoming.removeFirst()
         pendingAutoAdvance = true
-        startPlaying(track)
+        startPlaying(track, userInitiated: userInitiated)
         if fmUpcoming.count < 1 {
             if let more = try? await NeteaseAPI.personalFM() {
                 guard isCurrent() else { return }
@@ -962,20 +985,30 @@ final class PlayerService: ObservableObject {
     private func advanceToNext(userInitiated: Bool) {
         // Automatic advances keep a pending recommendation request alive;
         // an explicit skip or immediate insertion supersedes that request.
-        if userInitiated { cancelContextPlayback() }
-        if usesOfflineQueue, !nextCandidates().isEmpty {
-            pendingAutoAdvance = !userInitiated
-            advanceOffline()
-            return
+        if userInitiated, navigation.task == nil { cancelContextPlayback() }
+        if usesOfflineQueue || isFMMode || navigation.task != nil {
+            navigation.append { [self, generation = contextPlayGeneration, sourceGeneration = resolveGeneration] in
+                // An end event queued behind an explicit skip belongs to the old song.
+                guard !Task.isCancelled, generation == contextPlayGeneration,
+                      userInitiated || sourceGeneration == resolveGeneration else { return }
+                if usesOfflineQueue, !nextCandidates().isEmpty {
+                    await advanceOffline(userInitiated: userInitiated)
+                } else if isFMMode {
+                    await fmAdvance(generation: generation, userInitiated: userInitiated)
+                } else {
+                    advanceInQueue(userInitiated: userInitiated)
+                }
+            }
+        } else {
+            advanceInQueue(userInitiated: userInitiated)
         }
-        if isFMMode {
-            Task { [generation = contextPlayGeneration] in await fmAdvance(generation: generation) }
-            return
-        }
+    }
+
+    private func advanceInQueue(userInitiated: Bool) {
         if !playNextList.isEmpty {
             let track = playNextList.removeFirst()
             pendingAutoAdvance = !userInitiated
-            startPlaying(track)
+            startPlaying(track, userInitiated: userInitiated)
             return
         }
         guard !activeQueue.isEmpty else { return }
@@ -994,7 +1027,7 @@ final class PlayerService: ObservableObject {
         }
         currentIndex = idx
         pendingAutoAdvance = !userInitiated
-        startPlaying(activeQueue[idx])
+        startPlaying(activeQueue[idx], userInitiated: userInitiated)
     }
 
     private func handleItemEnded() {
@@ -1022,7 +1055,7 @@ final class PlayerService: ObservableObject {
             } else if let track = currentTrack {
                 // A drained stream can't restart in place; re-resolve (the
                 // second pass usually hits the cache the first one committed).
-                startPlaying(track)
+                startPlaying(track, userInitiated: false)
             }
             return
         }
@@ -1031,7 +1064,7 @@ final class PlayerService: ObservableObject {
 
     // MARK: - Source resolution
 
-    private func startPlaying(_ track: Track,
+    private func startPlaying(_ track: Track, userInitiated: Bool,
                               localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0,
                               continuingCurrentTrack: Bool = false, autoplay: Bool = true) {
         sourceRequestedAt = .now
@@ -1039,9 +1072,6 @@ final class PlayerService: ObservableObject {
         PlaybackJournal.note("source requested id=\(track.id)")
         pendingQualityReload = continuingCurrentTrack
         resetSoundEffect()
-        offlineScan?.cancel()
-        offlineScan = nil
-        offlineScanID = UUID()
         offlineIssue = nil
         currentWasAdvanced = continuingCurrentTrack ? false : pendingAutoAdvance
         pendingAutoAdvance = false
@@ -1073,7 +1103,9 @@ final class PlayerService: ObservableObject {
 
         if !continuingCurrentTrack {
             scrobbleIfNeeded(completed: false)
+            let change = PlaybackTrackChange(previousID: currentTrack?.id, track: track, userInitiated: userInitiated)
             currentTrack = track
+            if let change { trackChanges.send(change) }
             playbackAccountID = AccountStore.shared.profile?.userId
             lyrics = nil
             scrobbled = false
@@ -1146,12 +1178,18 @@ final class PlayerService: ObservableObject {
                                 localLease: OfflinePlaybackLease? = nil, resumeAt: TimeInterval = 0,
                                 continuingCurrentTrack: Bool = false) async {
         // A downloaded copy beats the network, and is all there is without one.
-        if let lease = await acquireOfflineLease(for: track, generation: generation, reusing: localLease) {
+        let lease = await acquireOfflineLease(for: track, reusing: localLease)
+        // A later skip can run between the lease lookup and this continuation.
+        // Check ownership on the same actor turn that installs the source.
+        guard generation == resolveGeneration else {
+            if let lease { try? await OfflineStore.shared.release(lease) }
+            return
+        }
+        if let lease {
             isTrial = false
             playLocalFile(lease.url, lease: lease, for: track, generation: generation, from: resumeAt)
             return
         }
-        guard generation == resolveGeneration else { return }
         if usesOfflineQueue {
             // Without a network, the cache is the last place to look.
             if let cached = await EngineAudioCache.shared.cachedFileURL(trackID: track.id) {
@@ -1610,12 +1648,13 @@ final class PlayerService: ObservableObject {
     }
 
     private func loadLyrics(for track: Track, generation: Int) async {
+        guard generation == resolveGeneration else { return }
         let scope = offlineAccountScope
         if let scope, let saved = await OfflineMetadataStore.shared.lyrics(trackID: track.id, scope: scope) {
             guard generation == resolveGeneration else { return }
             applyLyrics(saved)
         }
-        guard !usesOfflineQueue else { return }
+        guard generation == resolveGeneration, !usesOfflineQueue else { return }
         let response = try? await NeteaseAPI.cachedLyrics(id: track.id)
         guard generation == resolveGeneration, let response else { return }
         applyLyrics(response)
@@ -1641,17 +1680,16 @@ final class PlayerService: ObservableObject {
 
     /// A downloaded copy of the track. Online it must match the chosen quality
     /// or better; offline, any quality will do.
-    private func acquireOfflineLease(for track: Track, generation: Int, reusing lease: OfflinePlaybackLease? = nil,
-                                     anyQuality: Bool = false) async -> OfflinePlaybackLease? {
+    private func acquireOfflineLease(for track: Track, reusing lease: OfflinePlaybackLease?) async -> OfflinePlaybackLease? {
         let scope = offlineAccountScope
         var lease = lease
         if lease == nil, let scope {
             lease = try? await OfflineStore.shared.acquire(accountScope: scope, trackID: track.id,
                 preferredQuality: AccountStore.shared.playbackQuality.rawValue,
-                allowLowerQuality: anyQuality || !networkState.connected)
+                allowLowerQuality: !networkState.connected)
         }
         guard let lease else { return nil }
-        guard generation == resolveGeneration, scope == offlineAccountScope,
+        guard scope == offlineAccountScope,
               lease.descriptor.identity.accountScope == scope else {
             try? await OfflineStore.shared.release(lease)
             return nil
@@ -1727,8 +1765,11 @@ final class PlayerService: ObservableObject {
 
     private func unavailableOffline(_ track: Track, generation: Int) {
         guard generation == resolveGeneration else { return }
-        if currentWasAdvanced {
-            advanceOffline(initialSkipped: 1, excludingFailedCurrent: true)
+        if currentWasAdvanced, isPlaying {
+            navigation.append {
+                guard generation == self.resolveGeneration else { return }
+                await self.advanceOffline(userInitiated: false, initialSkipped: 1, excludingFailedCurrent: true)
+            }
             return
         }
         stopForOffline()
@@ -1740,14 +1781,12 @@ final class PlayerService: ObservableObject {
 
     func playNextAvailableOffline() {
         offlineIssue = nil
-        advanceOffline()
+        navigation.append { await self.advanceOffline(userInitiated: true) }
     }
 
     /// Walks the upcoming list for the first song that is on this device.
-    private func advanceOffline(initialSkipped: Int = 0, excludingFailedCurrent: Bool = false) {
-        offlineScan?.cancel()
-        let requestID = UUID()
-        offlineScanID = requestID
+    private func advanceOffline(userInitiated: Bool, initialSkipped: Int = 0, excludingFailedCurrent: Bool = false) async {
+        guard !Task.isCancelled else { return }
         resolveGeneration += 1
         let generation = resolveGeneration
         let scope = offlineAccountScope
@@ -1756,42 +1795,40 @@ final class PlayerService: ObservableObject {
         stopForOffline()
         releaseOfflineLease()
         isPlaying = false
-        offlineScan = Task { [weak self] in
-            guard let self, !Task.isCancelled, self.offlineScanID == requestID else { return }
-            let selected = try? await OfflineQueueSelector.firstAvailable(candidates, scope: scope,
-                quality: AccountStore.shared.playbackQuality.rawValue, store: .shared,
-                isCached: { await EngineAudioCache.shared.cachedFileURL(trackID: $0) != nil })
-            guard !Task.isCancelled, self.offlineScanID == requestID, self.resolveGeneration == generation,
-                  self.offlineAccountScope == scope else {
-                if let lease = selected?.lease { try? await OfflineStore.shared.release(lease) }
-                return
-            }
-            self.offlineScan = nil
-            guard let selected else {
-                self.pendingAutoAdvance = false
-                self.offlineIssue = .init(kind: .emptyQueue, trackName: nil)
-                self.isBuffering = false
-                NowPlayingManager.shared.updateElapsed(self.progress, rate: 0)
-                return
-            }
-            // The queue may have been edited while the scan ran.
-            guard self.stillHolds(selected.candidate) else {
-                if let lease = selected.lease { try? await OfflineStore.shared.release(lease) }
-                self.advanceOffline(initialSkipped: initialSkipped, excludingFailedCurrent: excludingFailedCurrent)
-                return
-            }
-            switch selected.candidate.origin {
-            case .inserted(let index): self.playNextList.removeSubrange(0...index)
-            case .queue(let index):
-                if !self.playNextList.isEmpty { self.playNextList.removeAll() }
-                self.currentIndex = index
-            case .fm(let index): self.fmUpcoming.removeSubrange(0...index)
-            }
-            let skipped = initialSkipped + selected.skipped
-            self.pendingAutoAdvance = true
-            self.startPlaying(selected.candidate.track, localLease: selected.lease)
-            if skipped > 0 { ToastCenter.shared.show(String(localized: "已跳过 \(skipped) 首未下载歌曲")) }
+        let selected = try? await OfflineQueueSelector.firstAvailable(candidates, scope: scope,
+            quality: AccountStore.shared.playbackQuality.rawValue, store: .shared,
+            isCached: { await EngineAudioCache.shared.cachedFileURL(trackID: $0) != nil })
+        guard !Task.isCancelled, resolveGeneration == generation,
+              offlineAccountScope == scope else {
+            if let lease = selected?.lease { try? await OfflineStore.shared.release(lease) }
+            return
         }
+        guard let selected else {
+            pendingAutoAdvance = false
+            offlineIssue = .init(kind: .emptyQueue, trackName: nil)
+            isBuffering = false
+            NowPlayingManager.shared.updateElapsed(progress, rate: 0)
+            return
+        }
+        // The queue may have been edited while the scan ran.
+        guard stillHolds(selected.candidate) else {
+            if let lease = selected.lease { try? await OfflineStore.shared.release(lease) }
+            guard !Task.isCancelled, resolveGeneration == generation else { return }
+            await advanceOffline(userInitiated: userInitiated, initialSkipped: initialSkipped,
+                                 excludingFailedCurrent: excludingFailedCurrent)
+            return
+        }
+        switch selected.candidate.origin {
+        case .inserted(let index): playNextList.removeSubrange(0...index)
+        case .queue(let index):
+            if !playNextList.isEmpty { playNextList.removeAll() }
+            currentIndex = index
+        case .fm(let index): fmUpcoming.removeSubrange(0...index)
+        }
+        let skipped = initialSkipped + selected.skipped
+        pendingAutoAdvance = true
+        startPlaying(selected.candidate.track, userInitiated: userInitiated, localLease: selected.lease)
+        if skipped > 0 { ToastCenter.shared.show(String(localized: "已跳过 \(skipped) 首未下载歌曲")) }
     }
 
     private func stillHolds(_ candidate: PlaybackQueueCandidate) -> Bool {
@@ -1807,9 +1844,6 @@ final class PlayerService: ObservableObject {
     func activateAccount(scope: String?) {
         guard offlineActivatedScope != scope else { return }
         offlineActivatedScope = scope
-        offlineScan?.cancel()
-        offlineScan = nil
-        offlineScanID = UUID()
         offlineIssue = nil
         // Network resolutions and preloads belong to the account too. Retire
         // them even when the current source has no offline lease.
@@ -1889,6 +1923,7 @@ final class PlayerService: ObservableObject {
     }
 
     private func cancelContextPlayback() {
+        navigation.cancel()
         contextPlayGeneration += 1
         isStartingHeartbeat = false
     }
@@ -1967,7 +2002,7 @@ final class PlayerService: ObservableObject {
         scrobbleIfNeeded(completed: false)
         pause()
         applyPlaybackSession(session)
-        startPlaying(session.currentTrack, resumeAt: session.progress)
+        startPlaying(session.currentTrack, userInitiated: true, resumeAt: session.progress)
     }
 
     private func applyPlaybackSession(_ session: PlaybackSession) {
@@ -2050,12 +2085,13 @@ final class PlayerService: ObservableObject {
         }
         if let id = legacy.currentID,
            let idx = activeQueue.firstIndex(where: { $0.id == id }) {
+            let track = activeQueue[idx]
             currentIndex = idx
-            currentTrack = activeQueue[idx]
-            duration = activeQueue[idx].duration
-            NowPlayingManager.shared.updateMetadata(for: activeQueue[idx], duration: duration)
-            Task {
-                await loadLyrics(for: activeQueue[idx], generation: resolveGeneration)
+            currentTrack = track
+            duration = track.duration
+            NowPlayingManager.shared.updateMetadata(for: track, duration: duration)
+            Task { [generation = resolveGeneration] in
+                await loadLyrics(for: track, generation: generation)
             }
         }
     }

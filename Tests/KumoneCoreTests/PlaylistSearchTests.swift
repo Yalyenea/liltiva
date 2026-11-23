@@ -71,6 +71,24 @@ struct PlaylistSearchTests {
         #expect(model.tracks.map(\.id) == [30, 10, 20])
     }
 
+    @Test func remembersSortIndependentlyForEachPlaylist() throws {
+        let suite = "PlaylistSortTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = PlaylistContent(playlistID: 1, sortDefaults: defaults, snapshots: nil)
+        let second = PlaylistContent(playlistID: 2, sortDefaults: defaults, snapshots: nil)
+
+        first.sortOrder = .albumName
+        second.sortOrder = .artistName
+        let reopened = try #require(UserDefaults(suiteName: suite))
+        let reopenedFirst = PlaylistContent(playlistID: 1, sortDefaults: reopened, snapshots: nil)
+        #expect(reopenedFirst.sortOrder == .albumName)
+
+        reopenedFirst.sortOrder = .addedNewestFirst
+        #expect(PlaylistContent(playlistID: 1, sortDefaults: defaults, snapshots: nil).sortOrder == .addedNewestFirst)
+        #expect(PlaylistContent(playlistID: 2, sortDefaults: defaults, snapshots: nil).sortOrder == .artistName)
+    }
+
     @Test func keepsSortOrderWhileSearchingLoadingAndClearing() async throws {
         let model = PlaylistContent(playlistID: 1)
         model.tracks = [try track(id: 1, name: "Song 10")]

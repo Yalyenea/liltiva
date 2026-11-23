@@ -10,9 +10,9 @@ struct SongCollectionHeader<Artwork: View, Metadata: View, Summary: View, Action
     @ViewBuilder var actions: () -> Actions
 
     var body: some View {
-        HStack(alignment: .top, spacing: 16) {
+        SongCollectionHeaderLayout {
             artwork()
-                .frame(width: 112, height: 112)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             VStack(alignment: .leading, spacing: 0) {
@@ -37,16 +37,39 @@ struct SongCollectionHeader<Artwork: View, Metadata: View, Summary: View, Action
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(height: 20)
                     .padding(.top, 4)
-                actions()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: 32)
-                    .padding(.top, 4)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            actions()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 32)
         }
-        .frame(height: 112, alignment: .top)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("song-collection-header")
+    }
+}
+
+/// Move the same action views below the cover in a narrow column, preserving
+/// the AppKit field editor and its selection across window resizes.
+struct SongCollectionHeaderLayout: Layout {
+    static func coverSide(for width: CGFloat) -> CGFloat { width >= 552 ? 112 : 76 }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 552
+        return CGSize(width: width, height: Self.coverSide(for: width) == 112 ? 112 : 120)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let side = Self.coverSide(for: bounds.width)
+        let compact = side < 112
+        let leading = side + (compact ? 12 : 16)
+        subviews[0].place(at: bounds.origin, anchor: .topLeading,
+                          proposal: .init(width: side, height: side))
+        subviews[1].place(at: CGPoint(x: bounds.minX + leading, y: bounds.minY), anchor: .topLeading,
+                          proposal: .init(width: max(0, bounds.width - leading), height: 76))
+        let actionLeading = compact ? 0 : leading
+        subviews[2].place(at: CGPoint(x: bounds.minX + actionLeading, y: bounds.maxY - 32), anchor: .topLeading,
+                          proposal: .init(width: max(0, bounds.width - actionLeading), height: 32))
     }
 }
 
@@ -78,10 +101,15 @@ struct SongCollectionPageHeading<Summary: View, Actions: View>: View {
     }
 }
 
+private extension EnvironmentValues {
+    @Entry var collectionPrimaryWidth: CGFloat = 128
+}
+
 struct SongCollectionActionStyle: ButtonStyle {
     var prominent = false
     var iconOnly = false
     var width: CGFloat? = nil
+    @Environment(\.collectionPrimaryWidth) private var primaryWidth
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -90,7 +118,7 @@ struct SongCollectionActionStyle: ButtonStyle {
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, iconOnly ? 0 : 12)
-            .frame(width: iconOnly ? 32 : width, height: 32)
+            .frame(width: iconOnly ? 32 : width.map { min($0, primaryWidth) }, height: 32)
             .foregroundStyle(prominent ? Color.white : Color.primary)
             .background(prominent ? Theme.accent : Color.primary.opacity(0.06),
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -109,13 +137,17 @@ struct SongCollectionActionRow<Primary: View, Secondary: View, Tertiary: View, S
     @ViewBuilder var search: () -> Search
 
     var body: some View {
-        HStack(spacing: 8) {
-            primary().frame(width: 128, height: 32, alignment: .leading)
-            secondary().frame(width: 32, height: 32)
-            tertiary().frame(width: 32, height: 32)
-            Spacer(minLength: 12)
-            search()
-                .frame(width: 180, height: 32)
+        GeometryReader { proxy in
+            let primaryWidth: CGFloat = proxy.size.width < 416 ? 96 : 128
+            HStack(spacing: 8) {
+                primary()
+                    .environment(\.collectionPrimaryWidth, primaryWidth)
+                    .frame(width: primaryWidth, height: 32, alignment: .leading)
+                secondary().frame(width: 32, height: 32)
+                tertiary().frame(width: 32, height: 32)
+                Spacer(minLength: 0)
+                search().frame(width: min(180, max(0, proxy.size.width - primaryWidth - 96)), height: 32)
+            }
         }
         .frame(height: 32)
     }

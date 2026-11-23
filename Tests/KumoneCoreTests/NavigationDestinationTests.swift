@@ -77,10 +77,15 @@ struct NavigationDestinationTests {
                 for searchExpanded in [false, true] {
                     let layout = NavigationBarLayout(windowWidth: width, tabsWidth: tabsWidth,
                                                      searchExpanded: searchExpanded)
-                    #expect(layout.tabsWidth > 0)
                     #expect(layout.searchWidth > 24)
+                    if width == 420 && searchExpanded {
+                        #expect(layout.tabsWidth == 0)
+                        #expect(layout.searchWidth == layout.width)
+                    } else {
+                        #expect(layout.tabsWidth > 0)
+                    }
                     let searchReservation = searchExpanded ? layout.searchWidth : 24
-                    #expect(layout.tabsWidth + searchReservation + 18 <= layout.width + 0.001)
+                    #expect(layout.tabsWidth + searchReservation + layout.spacing <= layout.width + 0.001)
                 }
             }
         }

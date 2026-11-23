@@ -262,6 +262,7 @@ struct MainWindow: View {
                 .toolbar(removing: .title)
                 .navigationBarBackButtonHidden(true)
         }
+        .modifier(PlaylistCardTransition(destination: path.last, accountScope: account.offlineScope))
         .onChange(of: history.current) { _ in
             AppDelegate.shared?.mainWindow?.clearAutoFocusIfNeeded()
         }

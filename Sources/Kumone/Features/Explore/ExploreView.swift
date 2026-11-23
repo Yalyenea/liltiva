@@ -191,9 +191,9 @@ struct ExploreView: View {
                 } else {
                     CardGrid {
                         ForEach(Array(model.playlists.enumerated()), id: \.element.id) { index, playlist in
-                            NavigationLink(value: Destination.playlist(playlist.id)) {
+                            PlaylistCardLink(preview: .init(playlist)) { coverURL in
                                 CoverCardBody(
-                                    coverURL: playlist.coverURL?.resizedImageURL(384),
+                                    coverURL: coverURL,
                                     title: playlist.name,
                                     playCount: playlist.playCount
                                 ) {
@@ -277,10 +277,12 @@ struct ToplistGrid: View {
             alignment: .leading, spacing: 20
         ) {
             ForEach(toplists) { toplist in
-                NavigationLink(value: Destination.playlist(toplist.id)) {
+                PlaylistCardLink(preview: .init(destination: .playlist(toplist.id), title: toplist.name,
+                                                coverURL: toplist.coverImgUrl?.resizedImageURL(384))) { coverURL in
                     HStack(spacing: 14) {
-                        CachedAsyncImage(url: toplist.coverImgUrl?.resizedImageURL(256))
+                        CachedAsyncImage(url: coverURL)
                             .frame(width: 110, height: 110)
+                            .playlistCoverSource()
                             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
                         VStack(alignment: .leading, spacing: 5) {
                             Text(toplist.name)

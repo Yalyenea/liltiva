@@ -275,9 +275,10 @@ struct HomeView: View {
             if !model.radarPlaylists.isEmpty {
                 Shelf(title: "雷达歌单", rowHeight: Theme.Layout.coverShelfHeight) {
                     ForEach(model.radarPlaylists) { radar in
-                        NavigationLink(value: Destination.radarPlaylist(radar.id)) {
+                        PlaylistCardLink(preview: .init(destination: .radarPlaylist(radar.id), title: radar.title,
+                                                        coverURL: radar.coverURL?.resizedImageURL(384))) { coverURL in
                             CoverCardBody(
-                                coverURL: radar.coverURL?.resizedImageURL(384),
+                                coverURL: coverURL,
                                 title: radar.title,
                                 subtitle: radar.subtitle
                             ) {
@@ -292,8 +293,9 @@ struct HomeView: View {
             if !model.toplists.isEmpty {
                 Shelf(title: "排行榜", seeAll: nil, rowHeight: Theme.Layout.coverShelfHeight) {
                     ForEach(model.toplists) { toplist in
-                        NavigationLink(value: Destination.playlist(toplist.id)) {
-                            toplistCard(toplist)
+                        PlaylistCardLink(preview: .init(destination: .playlist(toplist.id), title: toplist.name,
+                                                        coverURL: toplist.coverImgUrl?.resizedImageURL(384))) { coverURL in
+                            toplistCard(toplist, coverURL: coverURL)
                         }
                         .buttonStyle(.plain)
                     }
@@ -383,9 +385,9 @@ struct HomeView: View {
     // MARK: - Cards
 
     private func playlistCard(_ playlist: PlaylistSummary) -> some View {
-        NavigationLink(value: Destination.playlist(playlist.id)) {
+        PlaylistCardLink(preview: .init(playlist)) { coverURL in
             CoverCardBody(
-                coverURL: playlist.coverURL?.resizedImageURL(384),
+                coverURL: coverURL,
                 title: playlist.name,
                 subtitle: playlist.copywriter,
                 playCount: playlist.playCount
@@ -432,11 +434,12 @@ struct HomeView: View {
         .buttonStyle(.plain)
     }
 
-    private func toplistCard(_ toplist: ToplistItem) -> some View {
+    private func toplistCard(_ toplist: ToplistItem, coverURL: URL?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomLeading) {
-                CachedAsyncImage(url: toplist.coverImgUrl?.resizedImageURL(384))
+                CachedAsyncImage(url: coverURL)
                     .frame(width: Theme.Layout.cardSize, height: Theme.Layout.cardSize)
+                    .playlistCoverSource()
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
                 LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
@@ -563,5 +566,6 @@ struct CoverCardBody: View {
     private var artwork: some View {
         CachedAsyncImage(url: coverURL)
             .frame(width: size, height: size)
+            .playlistCoverSource()
     }
 }

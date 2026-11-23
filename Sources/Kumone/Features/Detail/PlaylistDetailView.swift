@@ -11,12 +11,13 @@ struct PlaylistDetailView: View {
     // This page only sends playback commands; individual rows observe playback.
     private let player = PlayerService.shared
     @EnvironmentObject private var account: AccountStore
+    @Environment(\.playlistCardPreview) private var cardPreview
 
     init(playlistID: Int, isLikedList: Bool = false, recommendationContext: RecommendationContext? = nil) {
         self.playlistID = playlistID
         self.isLikedList = isLikedList
         self.recommendationContext = recommendationContext
-        _model = StateObject(wrappedValue: PlaylistContent(playlistID: playlistID))
+        _model = StateObject(wrappedValue: PlaylistContent(playlistID: playlistID, sortDefaults: .standard))
     }
 
     private var isOwnPlaylist: Bool {
@@ -48,7 +49,7 @@ struct PlaylistDetailView: View {
 
     private func loadPlaylist() async {
         await model.load(allowNetwork: !downloads.network.isKnown || downloads.network.connected,
-                         summary: account.userPlaylists.first { $0.id == playlistID })
+                         summary: summary)
     }
 
     @ViewBuilder
@@ -58,15 +59,11 @@ struct PlaylistDetailView: View {
                 let tracks = model.filteredTracks
                 TrackTable(
                     trackIDs: tracks.map(\.id),
-                    header: AnyView(regularHeader(detail)
-                        .padding(.horizontal, Theme.Layout.contentInset)
-                        .padding(.top, 16)
-                        .padding(.bottom, 14)),
+                    header: AnyView(playlistHeader(detail)),
                     footer: AnyView(VStack(spacing: 20) {
                         playlistStatus(detail)
                         PlayerClearanceSpacer()
                     }.padding(.top, 20)),
-                    headerHeight: 142,
                     footerHeight: desktopFooterHeight(detail),
                     playCollection: { playCollection(detail) }
                 ) { index in
@@ -78,8 +75,7 @@ struct PlaylistDetailView: View {
             }
         }
         .clipped()
-        .navigationTitle(isLikedPlaylist ? String(localized: "我喜欢的音乐")
-                         : model.detail?.name ?? String(localized: "歌单"))
+        .navigationTitle(playlistTitle(model.loadedScope == account.offlineScope ? model.detail : nil))
     }
 
     private func desktopFooterHeight(_ detail: PlaylistDetail) -> CGFloat {
@@ -106,28 +102,15 @@ struct PlaylistDetailView: View {
 
     @ViewBuilder
     private var playlistContents: some View {
-        if model.loadedScope == account.offlineScope, let detail = model.detail {
-            let filteredTracks = model.filteredTracks
-            regularHeader(detail)
-                .padding(.horizontal, Theme.Layout.contentInset)
-                .padding(.top, 16)
-                .padding(.bottom, 14)
-            trackList(filteredTracks)
-                .padding(.horizontal, Theme.Layout.contentInset - 10)
-
-            playlistStatus(detail)
-        } else if model.isLoading {
-            pendingHeader
-        } else if let message = model.errorMessage {
-            pendingHeader
-            ErrorStateView(message: message) {
-                Task { await loadPlaylist() }
+        playlistHeader(nil)
+        if !model.isLoading {
+            if let message = model.errorMessage {
+                ErrorStateView(message: message) { Task { await loadPlaylist() } }
+                    .frame(minHeight: 400)
+            } else {
+                EmptyStateView(icon: "music.note.list", title: "联网后载入歌曲")
+                    .frame(minHeight: 400)
             }
-            .frame(minHeight: 400)
-        } else {
-            pendingHeader
-            EmptyStateView(icon: "music.note.list", title: "联网后载入歌曲")
-                .frame(minHeight: 400)
         }
         PlayerClearanceSpacer()
     }
@@ -157,36 +140,52 @@ struct PlaylistDetailView: View {
 
     // MARK: - Header
 
-    private func regularHeader(_ detail: PlaylistDetail) -> some View {
-        SongCollectionHeader(title: isLikedPlaylist ? String(localized: "我喜欢的音乐") : detail.name) {
-            if isLikedPlaylist {
-                ZStack {
-                    Theme.accent.opacity(0.1)
-                    Image(systemName: "heart.fill")
-                        .font(.system(size: 42, weight: .regular))
-                        .foregroundStyle(Theme.accent)
-                }
-                .accessibilityHidden(true)
-            } else {
-                CachedAsyncImage(url: detail.coverImgUrl?.resizedImageURL(384))
-            }
+    private var preview: PlaylistCardPreview? {
+        cardPreview?.matches(playlistID) == true ? cardPreview : nil
+    }
+
+    private var summary: PlaylistSummary? { account.userPlaylists.first { $0.id == playlistID } }
+
+    private func playlistTitle(_ detail: PlaylistDetail?) -> String {
+        if isLikedPlaylist { return String(localized: "我喜欢的音乐") }
+        return detail?.name ?? preview?.title ?? summary?.name ?? String(localized: "歌单")
+    }
+
+    private func playlistHeader(_ detail: PlaylistDetail?) -> some View {
+        let coverURL = detail?.coverImgUrl?.resizedImageURL(384) ?? preview?.coverURL
+            ?? summary?.coverURL?.resizedImageURL(384)
+        return SongCollectionHeader(title: playlistTitle(detail)) {
+            PlaylistHeaderArtwork(url: coverURL, cardURL: preview?.coverURL, liked: isLikedPlaylist)
         } metadata: {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("\(detail.trackCount) 首")
-                    .monospacedDigit()
-                    .frame(width: 72, alignment: .leading)
-                Text("更新于 \(Formatters.date(fromMS: detail.updateTime))")
-                    .monospacedDigit()
-                    .lineLimit(1)
-                if !isLikedPlaylist, !isOwnPlaylist, let creator = detail.creator {
-                    Text(creator.nickname)
-                        .lineLimit(1)
+            if let detail {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text("\(detail.trackCount) 首")
+                        .monospacedDigit()
+                        .layoutPriority(1)
+                    if detail.updateTime > 0 {
+                        Text("更新于 \(Formatters.date(fromMS: detail.updateTime))").monospacedDigit()
+                    }
+                    if !isLikedPlaylist, !isOwnPlaylist, let creator = detail.creator {
+                        Text(creator.nickname)
+                    }
                 }
+            } else if model.isLoading {
+                SkeletonView(cornerRadius: 4).frame(maxWidth: 160).frame(height: 12)
+            } else {
+                Text("联网后载入歌曲")
             }
         } summary: {
             Color.clear
         } actions: {
-            actionRow(detail)
+            if let detail { actionRow(detail) }
+            else if model.isLoading { pendingActions }
+            else { Color.clear }
+        }
+        .padding(.horizontal, Theme.Layout.contentInset)
+        .padding(.top, 16)
+        .padding(.bottom, 14)
+        .background {
+            PlaylistHeaderBackdropLayer(url: coverURL, cardURL: preview?.coverURL, playlistID: playlistID)
         }
     }
 
@@ -216,17 +215,25 @@ struct PlaylistDetailView: View {
                 Color.clear
             }
         } search: {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                ShortcutSearchField(text: $model.filter, placeholder: String(localized: "搜索歌单内歌曲"),
-                                    isPlaylistSearch: true)
+            HStack(spacing: 8) {
+                PlaylistSortButton(selection: $model.sortOrder, isLikedPlaylist: isLikedPlaylist)
+                playlistSearch
             }
-            .padding(.horizontal, 10)
-            .frame(width: 180, height: 32)
-            .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
+    }
+
+    private var playlistSearch: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            ShortcutSearchField(text: $model.filter, placeholder: String(localized: "搜索歌单内歌曲"),
+                                isPlaylistSearch: true)
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity)
+        .frame(height: 32)
+        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var playable: [Track] {
@@ -264,43 +271,64 @@ struct PlaylistDetailView: View {
             .accessibilityHint("等待歌单完整加载后下载全部歌曲")
     }
 
-    private var pendingHeader: some View {
-        SongCollectionHeader(title: isLikedPlaylist ? String(localized: "我喜欢的音乐")
-                             : account.userPlaylists.first { $0.id == playlistID }?.name ?? String(localized: "歌单")) {
-            if model.isLoading {
-                SkeletonView(cornerRadius: 10)
-            } else {
-                ZStack {
-                    Theme.accent.opacity(0.1)
-                    Image(systemName: isLikedPlaylist ? "heart.fill" : "music.note.list")
-                        .font(.system(size: 36))
-                        .foregroundStyle(Theme.accent)
+    private var pendingActions: some View {
+        SongCollectionActionRow {
+            SkeletonView(cornerRadius: 8)
+        } secondary: {
+            SkeletonView(cornerRadius: 8)
+        } tertiary: {
+            Color.clear
+        } search: {
+            SkeletonView(cornerRadius: 8)
+        }
+    }
+}
+
+private struct PlaylistSortButton: View {
+    @Binding var selection: PlaylistTrackSort
+    let isLikedPlaylist: Bool
+    @State private var isPresented = false
+    @State private var highlighted: PlaylistTrackSort?
+
+    var body: some View {
+        Button { isPresented.toggle() } label: {
+            Image(systemName: "arrow.up.arrow.down")
+        }
+        .buttonStyle(SongCollectionActionStyle(iconOnly: true))
+        .accessibilityLabel("排序方式")
+        .accessibilityValue(Text(title(for: selection)))
+        .help("排序方式")
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(PlaylistTrackSort.allCases, id: \.self) { order in
+                    PopupRow(isSelected: selection == order, isHighlighted: highlighted == order,
+                             onHover: { if $0 { highlighted = order } }, action: { select(order) }) {
+                        Text(title(for: order))
+                    }
                 }
             }
-        } metadata: {
-            if model.isLoading {
-                SkeletonView(cornerRadius: 4).frame(width: 200, height: 12)
-            } else {
-                Text("联网后载入歌曲")
-            }
-        } summary: {
-            Color.clear
-        } actions: {
-            SongCollectionActionRow {
-                if model.isLoading { SkeletonView(cornerRadius: 8) }
-                else { Color.clear }
-            } secondary: {
-                if model.isLoading { SkeletonView(cornerRadius: 8) }
-                else { Color.clear }
-            } tertiary: {
-                Color.clear
-            } search: {
-                if model.isLoading { SkeletonView(cornerRadius: 8) }
-                else { Color.clear }
-            }
+            .padding(8)
+            .frame(width: 212)
+            .popupKeyboardNavigation(items: PlaylistTrackSort.allCases, selection: selection,
+                                     highlighted: $highlighted, onSelect: select,
+                                     onDismiss: { isPresented = false })
+            .popupSurface()
         }
-        .padding(.horizontal, Theme.Layout.contentInset)
-        .padding(.top, 16)
-        .padding(.bottom, 14)
+    }
+
+    private func title(for order: PlaylistTrackSort) -> LocalizedStringKey {
+        // Only the liked playlist's membership order represents addition time.
+        switch order {
+        case .addedNewestFirst: return isLikedPlaylist ? "添加时间（由新到旧）" : "歌单原序"
+        case .addedOldestFirst: return isLikedPlaylist ? "添加时间（由旧到新）" : "歌单倒序"
+        case .songName: return "歌曲名"
+        case .albumName: return "专辑名"
+        case .artistName: return "歌手名"
+        }
+    }
+
+    private func select(_ order: PlaylistTrackSort) {
+        selection = order
+        isPresented = false
     }
 }

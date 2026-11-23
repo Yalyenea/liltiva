@@ -23,7 +23,7 @@ struct DownloadedMusicView: View {
         let displayed = tracks
         let visible = !downloads.isReady && downloads.errorMessage == nil ? [] : displayed
         TrackListScrollView(trackIDs: visible.map(\.id), style: .full, spacing: 14,
-                            headerHeight: 142, playCollection: playCollection) {
+                            playCollection: playCollection) {
             if isSelecting { selectionHeader(tracks: displayed) } else { header(tracks: displayed) }
         } rows: { layout in
             TrackListView(tracks: visible, style: .full, source: .none, selection: isSelecting ? $selectedIDs : nil,

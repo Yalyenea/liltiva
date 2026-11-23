@@ -150,35 +150,25 @@ import Testing
 }
 
 @Suite @MainActor struct TrackSwipePresentationTests {
-    @Test func repeatedSwipesDuringExitChangeOnlyOneTrack() async {
+    @Test func consecutiveSwipesAdvanceInOrderBeforeAnimationFinishes() {
         let presentation = TrackSwipePresentation()
-        let signal = AsyncStream<Void>.makeStream()
-        var calls = 0
-        presentation.commit(.next, reduceMotion: false) {
-            calls += 1
-            signal.continuation.yield(())
-            return true
+        var position = 0
+        var visited: [Int] = []
+        for direction in [TrackSwipeDirection.next, .next, .previous, .next] {
+            presentation.commit(direction, reduceMotion: false) {
+                position += direction == .next ? 1 : -1
+                visited.append(position)
+                return true
+            }
         }
-        presentation.commit(.next, reduceMotion: false) {
-            calls += 1
-            return true
-        }
-        var events = signal.stream.makeAsyncIterator()
-        await events.next()
-        #expect(calls == 1)
+        #expect(visited == [1, 2, 1, 2])
+        #expect(presentation.offset > 0)
         presentation.reset()
-        signal.continuation.finish()
     }
 
-    @Test func deferredTrackChangeRestoresContentThenEntersFromOppositeSide() async {
+    @Test func deferredTrackChangeRestoresContentThenEntersFromOppositeSide() {
         let presentation = TrackSwipePresentation()
-        let signal = AsyncStream<Void>.makeStream()
-        presentation.commit(.next, reduceMotion: false) {
-            signal.continuation.yield(())
-            return false
-        }
-        var events = signal.stream.makeAsyncIterator()
-        await events.next()
+        presentation.commit(.next, reduceMotion: false) { false }
         #expect(presentation.opacity == 1)
         #expect(presentation.offset == 0)
 
@@ -190,10 +180,9 @@ import Testing
         #expect(presentation.opacity == 1)
         #expect(presentation.offset < 0)
         presentation.reset()
-        signal.continuation.finish()
     }
 
-    @Test func resetCancelsPendingNavigation() async throws {
+    @Test func resetClearsAnimationAfterNavigationHasCommitted() {
         let presentation = TrackSwipePresentation()
         var calls = 0
         presentation.commit(.next, reduceMotion: false) {
@@ -201,8 +190,7 @@ import Testing
             return true
         }
         presentation.reset()
-        try await Task.sleep(for: .milliseconds(180))
-        #expect(calls == 0)
+        #expect(calls == 1)
         #expect(presentation.offset == 0)
         #expect(presentation.opacity == 1)
     }

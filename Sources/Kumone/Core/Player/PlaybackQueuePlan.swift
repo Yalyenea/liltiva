@@ -1,5 +1,32 @@
 import Foundation
 
+/// Offline scans and FM batches resolve a queue position asynchronously.
+/// Start each command from the position committed by the preceding one.
+@MainActor
+final class PlaybackNavigationQueue {
+    private var pending: [@MainActor () async -> Void] = []
+    private(set) var task: Task<Void, Never>?
+
+    func append(_ operation: @escaping @MainActor () async -> Void) {
+        pending.append(operation)
+        guard task == nil else { return }
+        task = Task {
+            while !Task.isCancelled, !pending.isEmpty {
+                let next = pending.removeFirst()
+                await next()
+            }
+            // A cancelled worker may finish after another queue has started.
+            if !Task.isCancelled { task = nil }
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+        pending.removeAll()
+    }
+}
+
 extension PlayContext {
     var source: PlaySource {
         switch kind {

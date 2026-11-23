@@ -197,7 +197,6 @@ private struct ProfilePlaylistsView: View {
     let availableWidth: CGFloat
     @StateObject private var model: SocialPageModel<PlaylistSummary>
     @EnvironmentObject private var account: AccountStore
-    @Environment(\.openDestination) private var openDestination
     @State private var saved = false
 
     init(userID: Int, availableWidth: CGFloat) {
@@ -227,9 +226,7 @@ private struct ProfilePlaylistsView: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 20, alignment: .top), count: columns),
                           alignment: .leading, spacing: 24) {
                     ForEach(displayed) { playlist in
-                        ProfilePlaylistCard(playlist: playlist, size: size) {
-                            openDestination(.playlist(playlist.id))
-                        }
+                        ProfilePlaylistCard(playlist: playlist, size: size)
                     }
                 }
                 SocialPageFooter(model: model)
@@ -241,13 +238,13 @@ private struct ProfilePlaylistsView: View {
 private struct ProfilePlaylistCard: View {
     let playlist: PlaylistSummary
     let size: CGFloat
-    let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        PlaylistCardLink(preview: .init(playlist)) { coverURL in
             VStack(alignment: .leading, spacing: 8) {
-                CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(Int(size * 2)))
+                CachedAsyncImage(url: coverURL)
                     .frame(width: size, height: size)
+                    .playlistCoverSource()
                     .clipShape(RoundedRectangle(cornerRadius: 7))
                     .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.primary.opacity(0.07), lineWidth: 0.5))
                 Text(playlist.name).font(.system(size: 12.5, weight: .medium))

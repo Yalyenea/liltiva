@@ -9,7 +9,14 @@ final class PlaylistContent: ObservableObject {
         didSet { orderedTracks = sortOrder.sorted(tracks) }
     }
     @Published var sortOrder: PlaylistTrackSort = .addedNewestFirst {
-        didSet { orderedTracks = sortOrder.sorted(tracks) }
+        didSet {
+            orderedTracks = sortOrder.sorted(tracks)
+            if sortOrder == .addedNewestFirst {
+                sortDefaults?.removeObject(forKey: sortPreferenceKey)
+            } else {
+                sortDefaults?.set(sortOrder.rawValue, forKey: sortPreferenceKey)
+            }
+        }
     }
     private(set) var orderedTracks: [Track] = []
     @Published var privileges: [Int: TrackPrivilege] = [:]
@@ -26,8 +33,11 @@ final class PlaylistContent: ObservableObject {
     private let tracksLoader: ([Int]) async throws -> NeteaseAPI.SongDetailResponse
     private let snapshots: PlaylistSnapshotStore?
     private let accountScope: @MainActor () -> String?
+    private let sortDefaults: UserDefaults?
+    private var sortPreferenceKey: String { "playlist.sort.\(playlistID)" }
 
     init(playlistID: Int,
+         sortDefaults: UserDefaults? = nil,
          snapshots: PlaylistSnapshotStore? = .shared,
          accountScope: @escaping @MainActor () -> String? = { AccountStore.shared.offlineScope },
          detailLoader: @escaping (Int) async throws -> NeteaseAPI.PlaylistDetailResponse = { try await NeteaseAPI.playlistDetail(id: $0) },
@@ -37,6 +47,11 @@ final class PlaylistContent: ObservableObject {
         self.tracksLoader = tracksLoader
         self.snapshots = snapshots
         self.accountScope = accountScope
+        self.sortDefaults = sortDefaults
+        if let value = sortDefaults?.string(forKey: sortPreferenceKey),
+           let savedOrder = PlaylistTrackSort(rawValue: value) {
+            sortOrder = savedOrder
+        }
     }
 
     var canDownloadAll: Bool {

@@ -184,7 +184,7 @@ struct TrackTableTests {
     @Test func collectionHeadersKeepEverySlotAndFirstSongAlignedAcrossPages() throws {
         let coordinator = TrackTable.Coordinator()
         let variants = ["Liked Songs", "Daily Recommendations", String(repeating: "A very long playlist title ", count: 8)]
-        for width: CGFloat in [760, 900] {
+        for width: CGFloat in [420, 540, 760, 900] {
             var reference: [String: CGRect]?
             for (index, title) in variants.enumerated() {
                 let header = SongCollectionHeader(title: title) {
@@ -223,7 +223,7 @@ struct TrackTableTests {
                 coordinator.scrollView.layoutSubtreeIfNeeded()
                 coordinator.table.layoutSubtreeIfNeeded()
                 let headerFrame = coordinator.table.rect(ofRow: 0)
-                #expect(headerFrame.height == 142)
+                #expect(headerFrame.height == (width < 600 ? 150 : 142))
                 var frames = ["header": headerFrame, "firstSong": coordinator.table.rect(ofRow: 1)]
                 for key in ["artwork", "metadata", "summary", "primary", "secondary", "tertiary", "search"] {
                     let probe = try #require(coordinator.scrollView.descendant(of: HeaderGeometryView.self,
@@ -234,6 +234,15 @@ struct TrackTableTests {
                     #expect(headerFrame.contains(frame))
                     frames[key] = frame
                 }
+                let artwork = try #require(frames["artwork"])
+                let primary = try #require(frames["primary"])
+                let search = try #require(frames["search"])
+                if width < 600 {
+                    #expect(primary.minY >= artwork.maxY)
+                    #expect(abs(primary.minX - artwork.minX) < 1)
+                }
+                #expect(search.minX > primary.maxX)
+                #expect(search.width >= 140)
                 if let reference { #expect(frames == reference) }
                 else { reference = frames }
             }

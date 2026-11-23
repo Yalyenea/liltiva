@@ -11,6 +11,8 @@
 
 ### Added
 
+- Open a floating mini player from the playback bar or Dock. Pin it from the panel and reopen it on the display where you left it.
+- Choose a background song notification for every track change or only for manual skips. Playlists now remember their own sort order.
 - Add the current track to a playlist from the playback bar. The dialog keeps the track selected when it opened.
 - Search Cloud by song, artist, album or uploaded filename. Playing a result starts from that song in the full cloud queue.
 - Mark all messages as read from the message center. Process categories and unread conversations concurrently, then refresh counts from the service.
@@ -24,6 +26,7 @@
 
 ### Fixed
 
+- Rapid skips advance in order during swipe animations, offline lookups and Personal FM requests.
 - Retry playback URL requests once per quality when a connection drops, times out, or returns a server error. Show the request failure when playback cannot start.
 - Accept FLAC downloads labeled as MPEG by the CDN, keep checksum and decoding verification, and show more specific download errors.
 - Keep the current app active when clicking or dragging desktop lyrics.
@@ -41,6 +44,7 @@
 
 ### Improved
 
+- Playlist covers expand into the detail header when opened from a card. Reduce Motion shows the header immediately.
 - **macOS**: unify compact headers across playlists, liked songs, daily recommendations and library pages; align text and action positions, and center track numbers and play indicators within song rows.
 - **macOS**: keep click-to-cycle playback order and add a right-click menu for quick selection, including Heartbeat Mode; discard stale recommendation and Personal FM responses after a newer playback choice.
 - **macOS**: stream stereo high-resolution audio through the effects chain at its source rate, switch effects without reloading the song, promote preloaded streams without restarting transfers and bound decoded audio buffers.
@@ -58,7 +62,7 @@
 - **macOS**: share one compact playback bar across browsing and now-playing pages, with centered transport controls, visible volume and output controls, and one button for ordered, shuffle and repeat-one modes.
 - **macOS**: restyle the vinyl player with fine grooves, a slim tonearm, an unobstructed album label and stationary reflections.
 - **macOS**: give the lyrics-page title more space below the window controls and shorten English navigation labels to Recent and Cloud.
-- **macOS**: refine profile and message layouts with compact headers, text tabs, aligned cover grids and quieter list separators; set the main window's minimum width to 760 points.
+- Compact headers and aligned cover grids simplify profile and message pages. The main window now fits at 420 points wide, with secondary playback controls under More.
 - **macOS**: keep back and forward arrows beside the window controls, support Command-[ and Command-], and restore complete page routes across navigation tabs.
 - **macOS**: add idle control hiding, adjustable playback transparency, vinyl tonearm progress and trackpad navigation; refine control hints and seek previews and hide scroll indicators.
 
@@ -73,6 +77,8 @@
 
 ### 新增
 
+- 可从播放栏或 Dock 打开悬浮播放器，在小窗内切换置顶。重新打开时会回到上次所在的显示器和位置。
+- 后台切歌提示可选每次切歌或仅主动切歌。每张歌单分别记住排序方式。
 - 可从播放条把当前歌曲收藏到歌单。打开弹窗后切歌，收藏的仍是点击时的歌曲。
 - 云盘可按歌名、歌手、专辑或上传文件名搜索。从搜索结果开播时保留完整云盘队列。
 - 消息中心新增「全部标为已读」。各分类和未读私信并行处理，完成后从服务端刷新未读数。
@@ -86,6 +92,7 @@
 
 ### 修复
 
+- 连续切歌时依次处理每次操作，包括滑动动画、离线查找和私人漫游加载期间的输入。
 - 获取播放地址遇到断线、超时或服务器错误时，按当前音质重试一次。仍无法起播时显示请求失败原因。
 - 接受被 CDN 标成 MPEG 的 FLAC 下载，保留校验和与解码验证，并细化下载失败提示。
 - 点击或拖动桌面歌词时，保留当前前台应用的焦点。
@@ -103,6 +110,7 @@
 
 ### 改进
 
+- 点击歌单卡片时，封面展开为详情头图。开启「减少动态效果」后直接显示头图。
 - **macOS**：歌单、喜欢、日推和资料库共用紧凑头部，文字与操作位置统一对齐；歌曲序号和播放图标在行内垂直居中。
 - **macOS**：保留单击循环切换播放顺序，右键可快速选择并开启心动模式；后续播放操作会使过时的推荐和私人漫游响应失效。
 - **macOS**：高解析立体声音源按原采样率流式处理音效，切换音效无需重新加载歌曲；预加载音源直接接入播放，复用传输并限制已解码音频缓冲。
@@ -120,7 +128,7 @@
 - **macOS**：浏览页与播放页共用紧凑底栏，播放控制居中，音量和输出设备直接可见；顺序、随机和单曲循环合为一个切换按钮。
 - **macOS**：黑胶播放器采用细密刻纹、纤细唱臂、完整封面和固定反光。
 - **macOS**：歌词页歌名移至窗口按钮下方，增加间距；英文导航名称缩短为 Recent 和 Cloud。
-- **macOS**：优化个人页与消息页，采用紧凑资料区、文字标签、对齐的封面网格和简洁分隔线；主窗口最小宽度设为 760。
+- 个人页和消息页采用紧凑页头和对齐的封面网格。主窗口最窄支持 420 点，次要播放操作收进「更多」。
 - **macOS**：前进、后退箭头固定在窗口控制键旁，支持 Command-[、Command-]，切换导航栏目后也能恢复完整页面路径。
 - **macOS**：新增播放控件闲置隐藏、可调背景透明度、唱臂进度显示和触控板导航；优化控件提示与进度预览，隐藏滚动条。
 

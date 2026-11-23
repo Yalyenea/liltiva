@@ -9,7 +9,7 @@ struct DailySongsView: View {
 
     var body: some View {
         let displayed = filteredTracks
-        TrackListScrollView(trackIDs: displayed.map(\.id), spacing: 14, headerHeight: 142,
+        TrackListScrollView(trackIDs: displayed.map(\.id), spacing: 14,
                             playCollection: playCollection) {
             header
                 .padding(.horizontal, Theme.Layout.contentInset)
@@ -116,7 +116,8 @@ struct DailySongsView: View {
                                         isPlaylistSearch: true)
                 }
                 .padding(.horizontal, 10)
-                .frame(width: 180, height: 32)
+                .frame(maxWidth: .infinity)
+                .frame(height: 32)
                 .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }

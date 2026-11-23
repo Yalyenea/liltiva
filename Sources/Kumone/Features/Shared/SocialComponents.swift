@@ -95,38 +95,54 @@ struct SocialResourceLink: View {
     @State private var isLoading = false
 
     var body: some View {
-        Button {
+        Group {
             switch kind {
-            case .playlist: openDestination(.playlist(resource.id))
-            case .album: openDestination(.album(resource.id))
+            case .playlist:
+                PlaylistCardLink(preview: .init(destination: .playlist(resource.id), title: title,
+                                                coverURL: resource.imageURL)) { _ in card }
+            case .album:
+                Button { openDestination(.album(resource.id)) } label: { card }
             case .song:
-                isLoading = true
-                Task {
-                    defer { isLoading = false }
-                    do {
-                        let response = try await NeteaseAPI.songDetails(ids: [resource.id])
-                        guard let track = response.songs.first else { return }
-                        PlayerService.shared.playTrack(track)
-                    } catch { ToastCenter.shared.show(error.localizedDescription) }
-                }
+                Button(action: playSong) { card }
             }
-        } label: {
-            HStack(spacing: 10) {
-                if resource.imageURL != nil {
-                    CachedAsyncImage(url: resource.imageURL).frame(width: 38, height: 38).clipShape(RoundedRectangle(cornerRadius: 5))
-                } else {
-                    Image(systemName: kind == .song ? "music.note" : "rectangle.stack").frame(width: 38, height: 38)
-                }
-                Text(resource.name ?? String(localized: "分享的音乐")).lineLimit(2)
-                Spacer(minLength: 0)
-                if isLoading { ProgressView().controlSize(.small) }
-                else { Image(systemName: kind == .song ? "play.fill" : "chevron.right").foregroundStyle(.secondary) }
-            }
-            .font(.system(size: 12.5)).padding(9)
-            .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain).disabled(isLoading)
+    }
+
+    private var title: String { resource.name ?? String(localized: "分享的音乐") }
+
+    private var card: some View {
+        HStack(spacing: 10) {
+            Group {
+                if let url = resource.imageURL {
+                    CachedAsyncImage(url: url)
+                } else {
+                    Image(systemName: kind == .song ? "music.note" : "rectangle.stack")
+                }
+            }
+            .frame(width: 38, height: 38)
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .playlistCoverSource()
+            Text(title).lineLimit(2)
+            Spacer(minLength: 0)
+            if isLoading { ProgressView().controlSize(.small) }
+            else { Image(systemName: kind == .song ? "play.fill" : "chevron.right").foregroundStyle(.secondary) }
+        }
+        .font(.system(size: 12.5)).padding(9)
+        .background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+        .contentShape(Rectangle())
+    }
+
+    private func playSong() {
+        isLoading = true
+        Task {
+            defer { isLoading = false }
+            do {
+                let response = try await NeteaseAPI.songDetails(ids: [resource.id])
+                guard let track = response.songs.first else { return }
+                PlayerService.shared.playTrack(track)
+            } catch { ToastCenter.shared.show(error.localizedDescription) }
+        }
     }
 }
 

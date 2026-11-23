@@ -19,6 +19,85 @@ private func waitForPrefetch(_ predicate: () async throws -> Bool) async throws 
 
 @Suite("Queue order and offline selection", .timeLimit(.minutes(1)))
 struct PlaybackQueuePlanTests {
+    @Test @MainActor func rapidOfflineAdvancesSelectSuccessiveAvailableTracks() async throws {
+        let tracks = try (1...5).map { try queueTrack($0) }
+        let store = try OfflineAudioFixture().store()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        let navigation = PlaybackNavigationQueue()
+        var index = 0
+        var visited: [Int] = []
+        for _ in 0..<3 {
+            navigation.append {
+                let candidates = PlaybackQueuePlan.next(queue: tracks, currentIndex: index, inserted: [],
+                                                        fm: [], isFM: false, repeatAll: true)
+                let selected = try? await OfflineQueueSelector.firstAvailable(candidates, scope: nil,
+                    quality: "standard", store: store, isCached: { [1, 3, 5].contains($0) })
+                guard case let .queue(nextIndex)? = selected?.candidate.origin else {
+                    Issue.record("Expected a cached queue entry")
+                    return
+                }
+                index = nextIndex
+                visited.append(tracks[index].id)
+            }
+        }
+        await navigation.task?.value
+        #expect(visited == [3, 5, 1])
+    }
+
+    @Test @MainActor func rapidFMAdvancesConsumeTheDelayedBatchInOrder() async {
+        let navigation = PlaybackNavigationQueue()
+        let started = AsyncStream<Void>.makeStream()
+        let batch = AsyncStream<[Int]>.makeStream()
+        var upcoming: [Int] = []
+        var visited: [Int] = []
+        var requests = 0
+        for _ in 0..<3 {
+            navigation.append {
+                if upcoming.isEmpty {
+                    requests += 1
+                    started.continuation.yield(())
+                    var batches = batch.stream.makeAsyncIterator()
+                    upcoming = await batches.next() ?? []
+                }
+                if !upcoming.isEmpty { visited.append(upcoming.removeFirst()) }
+            }
+        }
+        var events = started.stream.makeAsyncIterator()
+        await events.next()
+        batch.continuation.yield([10, 11, 12])
+        batch.continuation.finish()
+        await navigation.task?.value
+        #expect(requests == 1)
+        #expect(visited == [10, 11, 12])
+        started.continuation.finish()
+    }
+
+    @Test @MainActor func cancellingPendingSkipsAllowsANewSourceToAdvanceImmediately() async {
+        let navigation = PlaybackNavigationQueue()
+        let started = AsyncStream<Void>.makeStream()
+        var release: CheckedContinuation<Void, Never>?
+        var visited: [Int] = []
+        navigation.append {
+            // A remote FM lookup can outlive cancellation and finish after a source switch.
+            await withCheckedContinuation {
+                release = $0
+                started.continuation.yield(())
+            }
+            if !Task.isCancelled { visited.append(1) }
+        }
+        navigation.append { visited.append(2) }
+        let oldWorker = navigation.task
+        var events = started.stream.makeAsyncIterator()
+        await events.next()
+        navigation.cancel()
+        navigation.append { visited.append(3) }
+        await navigation.task?.value
+        release?.resume()
+        await oldWorker?.value
+        #expect(visited == [3])
+        started.continuation.finish()
+    }
+
     @Test func listRepeatWrapsFromLastTrackToFirst() throws {
         let queue = try [queueTrack(1), queueTrack(2), queueTrack(3)]
         let plan = PlaybackQueuePlan.next(queue: queue, currentIndex: 2, inserted: [], fm: [],

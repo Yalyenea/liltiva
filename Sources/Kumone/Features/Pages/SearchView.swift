@@ -313,11 +313,9 @@ struct SearchView: View {
 
     private func playlistCards(_ items: some Collection<PlaylistSummary>) -> some View {
         ForEach(Array(items)) { playlist in
-            NavigationLink {
-                PlaylistDetailView(playlistID: playlist.id)
-            } label: {
+            PlaylistCardLink(preview: .init(playlist)) { coverURL in
                 CoverCardBody(
-                    coverURL: playlist.coverURL?.resizedImageURL(384),
+                    coverURL: coverURL,
                     title: playlist.name,
                     playCount: playlist.playCount
                 )

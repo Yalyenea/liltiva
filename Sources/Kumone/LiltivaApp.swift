@@ -112,6 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var keyMonitor: Any?
     private var appearanceObserver: AnyCancellable?
+    private var trackHUD: BackgroundTrackHUD?
+    private var trackHUDObservers: Set<AnyCancellable> = []
     /// Installed by the SwiftUI main scene. Calling it recreates the scene
     /// when its NSWindow was released after the user closed the last window.
     var openMainWindow: (() -> Void)?
@@ -131,13 +133,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .map(\.colorScheme)
             .removeDuplicates()
             .sink { [weak self] scheme in self?.applyAppearance(scheme) }
+        let settings = SettingsManager.shared
+        PlayerService.shared.trackChanges
+            .sink { [weak self] change in
+                guard let self else { return }
+                guard settings.backgroundTrackNotice.shouldPresent(change, applicationIsActive: NSApp.isActive) else {
+                    // A filtered automatic advance can immediately follow a manual skip.
+                    self.trackHUD?.dismiss()
+                    return
+                }
+                if self.trackHUD == nil { self.trackHUD = BackgroundTrackHUD(track: change.track) }
+                self.trackHUD?.show(change.track)
+            }
+            .store(in: &trackHUDObservers)
+        settings.$backgroundTrackNotice
+            .sink { [weak self] _ in self?.trackHUD?.dismiss() }
+            .store(in: &trackHUDObservers)
         // App-internal shortcut monitoring (local monitor).
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             Self.interceptKeyEvent(event)
         }
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        trackHUD?.dismiss()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        trackHUDObservers.removeAll()
+        trackHUD?.dismiss()
+        trackHUD?.close()
+        trackHUD = nil
         PlayerService.shared.checkpointPlayback()
         PlaybackStateStorage.flush()
     }

@@ -74,9 +74,9 @@ struct CollectionsView: View {
                         } else {
                             CardGrid {
                                 ForEach(account.subscribedPlaylists) { playlist in
-                                    NavigationLink(value: Destination.playlist(playlist.id)) {
+                                    PlaylistCardLink(preview: .init(playlist)) { coverURL in
                                         CoverCardBody(
-                                            coverURL: playlist.coverURL?.resizedImageURL(384),
+                                            coverURL: coverURL,
                                             title: playlist.name,
                                             subtitle: String(localized: "\(playlist.trackCount) 首")
                                         )

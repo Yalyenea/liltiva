@@ -242,12 +242,25 @@ struct NowPlayingView: View {
                 .frame(maxWidth: 900)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if (size.width < 820 || size.height > size.width), hasLyricsColumn {
-            // On tall, narrow windows artwork sits above the lyrics instead
-            // of spending half the width on an almost empty album column.
             let artworkSize = max(72, min(220, size.width * 0.42, size.height * 0.25))
+            // In a short side window the cover and title share one row so
+            // several lyric lines still fit below the taller vinyl stage.
+            let inlineMetadata = size.width < 560 && size.height < 520
             VStack(spacing: 12) {
-                albumPresentation(size: artworkSize)
-                trackMetaView.padding(.horizontal, 24)
+                if inlineMetadata {
+                    HStack(spacing: 16) {
+                        albumPresentation(size: min(artworkSize, 86))
+                        VStack(alignment: .leading, spacing: 6) {
+                            trackTitle
+                            trackArtists
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.horizontal, 24)
+                } else {
+                    albumPresentation(size: artworkSize)
+                    trackMetaView.padding(.horizontal, 24)
+                }
                 lyricsColumn(centered: true)
             }
             .padding(.top, 4)
@@ -258,7 +271,8 @@ struct NowPlayingView: View {
     }
 
     private func regularLayout(size: CGSize) -> some View {
-        let artworkSize = max(90, min(340, size.width * 0.32, (size.height - 110) / 1.26))
+        let widthFraction: CGFloat = !hasLyricsColumn && size.width < 560 ? 0.64 : 0.32
+        let artworkSize = max(90, min(340, size.width * widthFraction, (size.height - 110) / 1.26))
         let maxBandWidth: CGFloat = hasLyricsColumn ? 1040 : 560
         return HStack(spacing: hasLyricsColumn ? 30 : 0) {
             leftColumn(artworkSize: artworkSize)

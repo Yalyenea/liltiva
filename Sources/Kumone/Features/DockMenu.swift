@@ -28,6 +28,9 @@ final class DockMenu: NSObject, NSMenuDelegate {
             action: #selector(next), enabled: player.hasCurrentTrack)
         add(to: menu, title: String(localized: "上一首"),
             action: #selector(previous), enabled: player.hasCurrentTrack)
+        let floatingPlayer = add(to: menu, title: String(localized: "悬浮播放器"),
+                                 action: #selector(toggleFloatingPlayer), enabled: true)
+        floatingPlayer.state = FloatingPlayerController.shared.isPresented ? .on : .off
         menu.addItem(.separator())
 
         let modeItem = NSMenuItem(title: String(localized: "播放顺序"),
@@ -79,6 +82,7 @@ final class DockMenu: NSObject, NSMenuDelegate {
     @objc private func togglePlayPause() { player.togglePlayPause() }
     @objc private func next() { player.next() }
     @objc private func previous() { player.previous() }
+    @objc private func toggleFloatingPlayer() { FloatingPlayerController.shared.toggle() }
     @objc private func startHeartbeat() { player.play(context: .heartbeat) }
     @objc private func setPlaybackMode(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,

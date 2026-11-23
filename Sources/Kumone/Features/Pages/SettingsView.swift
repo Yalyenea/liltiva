@@ -133,6 +133,11 @@ struct SettingsView: View {
                 }
                 .task { await account.refreshMembership() }
 
+                SettingsSection("切歌提示") {
+                    SettingsPicker("后台显示", selection: $settings.backgroundTrackNotice, width: 150,
+                                   options: BackgroundTrackNotice.allCases.map { .init(value: $0, title: $0.displayName) })
+                }
+
                 SoundEffectSettings()
             }
 
