@@ -5,6 +5,8 @@ struct CreatedPlaylistsView: View {
     @EnvironmentObject private var account: AccountStore
     @State private var showNewPlaylist = false
     @State private var newPlaylistName = ""
+    @State private var query = ""
+    @AppStorage("library.createdPlaylists.layout") private var layout: PlaylistDisplayLayout = .grid
 
     var body: some View {
         ScrollView {
@@ -20,49 +22,24 @@ struct CreatedPlaylistsView: View {
                         }
                         .buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
                     } secondary: {
-                        Color.clear
+                        PlaylistDisplayLayoutButton(layout: $layout)
                     } tertiary: {
                         Color.clear
                     } search: {
-                        Color.clear
+                        LibraryPlaylistSearchField(query: $query)
                     }
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
                 .padding(.top, 16)
 
-                if account.createdPlaylists.isEmpty {
-                    EmptyStateView(icon: "music.note.list", title: "还没有创建歌单")
-                        .frame(minHeight: 300)
-                } else {
-                    CardGrid {
-                        ForEach(account.createdPlaylists) { playlist in
-                            PlaylistCardLink(preview: .init(playlist)) { coverURL in
-                                CoverCardBody(
-                                    coverURL: coverURL,
-                                    title: playlist.name,
-                                    subtitle: String(localized: "\(playlist.trackCount) 首")
-                                )
-                            }
-                            .buttonStyle(.interactiveCard)
-                            .contextMenu {
-                                Button("播放") {
-                                    Task {
-                                        do { try await PlaylistPlayback.start(id: playlist.id) }
-                                        catch { ToastCenter.shared.show(error.localizedDescription) }
-                                    }
-                                }
-                                Divider()
-                                Button("删除歌单", role: .destructive) {
-                                    Task {
-                                        try? await NeteaseAPI.deletePlaylist(id: playlist.id)
-                                        await account.refreshLibrary()
-                                    }
-                                }
-                            }
-                        }
+                LibraryPlaylistBrowser(playlists: account.createdPlaylists, query: query, layout: layout,
+                                       emptyIcon: "music.note.list", emptyTitle: "还没有创建歌单") { playlist in
+                    Task {
+                        try? await NeteaseAPI.deletePlaylist(id: playlist.id)
+                        await account.refreshLibrary()
                     }
-                    .padding(.horizontal, Theme.Layout.contentInset)
                 }
+                .padding(.horizontal, Theme.Layout.contentInset)
                 PlayerClearanceSpacer()
             }
         }

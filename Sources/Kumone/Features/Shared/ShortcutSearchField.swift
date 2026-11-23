@@ -44,6 +44,8 @@ struct ShortcutSearchField: NSViewRepresentable {
         if field.stringValue != text { field.stringValue = text }
         field.placeholderString = placeholder
         field.isPlaylistSearch = isPlaylistSearch
+        field.grid = context.environment.playlistGridResponder
+        if isPlaylistSearch { field.grid?.searchField = field }
         field.isEnabled = context.environment.isEnabled
         field.setAccessibilityLabel(isPlaylistSearch ? placeholder : String(localized: "全局搜索"))
         field.setAccessibilityIdentifier(isPlaylistSearch ? "playlist-search" : "library-search")
@@ -51,8 +53,7 @@ struct ShortcutSearchField: NSViewRepresentable {
             guard let field else { return }
             if isPlaylistSearch { text = "" }
             onExit()
-            field.window?.makeFirstResponder(isPlaylistSearch
-                ? field.enclosingTable : nil)
+            field.window?.makeFirstResponder(isPlaylistSearch ? field.selectionResponder : nil)
         }
         if context.coordinator.lastFocusRequest != focusRequest {
             context.coordinator.lastFocusRequest = focusRequest
@@ -82,12 +83,12 @@ struct ShortcutSearchField: NSViewRepresentable {
                 return true
             }
             if selector == #selector(NSResponder.insertNewline(_:)) {
-                if content.isPlaylistSearch { _ = field.enclosingTable?.moveSelection?(true) }
+                if content.isPlaylistSearch { field.selectResult() }
                 else { content.onSubmit() }
                 return true
             }
             if selector == #selector(NSResponder.moveDown(_:)), content.isPlaylistSearch {
-                _ = field.enclosingTable?.moveSelection?(true)
+                field.selectResult()
                 return true
             }
             return false
@@ -97,6 +98,17 @@ struct ShortcutSearchField: NSViewRepresentable {
     final class Field: NSTextField {
         var isPlaylistSearch = false
         var exit: (() -> Void)?
+        weak var grid: PlaylistGridResponder?
+
+        var selectionResponder: NSResponder? {
+            if let grid { return grid }
+            return enclosingTable
+        }
+
+        func selectResult() {
+            if let grid { _ = grid.perform?(.selectNextRow, false) }
+            else { _ = enclosingTable?.moveSelection?(true) }
+        }
 
         var enclosingTable: TrackTable.SongTable? {
             var ancestor = superview
@@ -122,6 +134,9 @@ struct TrackActivationTarget: NSViewRepresentable {
     func makeNSView(context: Context) -> Target { Target() }
     func updateNSView(_ target: Target, context: Context) {
         target.activate = context.environment.isEnabled ? activate : nil
+        if let grid = context.environment.playlistGridResponder, let id = context.environment.playlistGridTrackID {
+            grid.register(target, for: id)
+        }
     }
     final class Target: NSView {
         var activate: (() -> Void)?

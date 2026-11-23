@@ -12,10 +12,14 @@
 ### Added
 
 - Open a floating mini player from the playback bar or Dock. Pin it from the panel and reopen it on the display where you left it.
-- Choose a background song notification for every track change or only for manual skips. Playlists now remember their own sort order.
+- Choose a background song notification for every track change or only for manual skips.
 - Add the current track to a playlist from the playback bar. The dialog keeps the track selected when it opened.
 - Search Cloud by song, artist, album or uploaded filename. Playing a result starts from that song in the full cloud queue.
 - Mark all messages as read from the message center. Process categories and unread conversations concurrently, then refresh counts from the service.
+- **macOS**: switch between song lists and cover grids in playlist details and Daily Recommendations. Each playlist remembers its layout and sort order.
+- **macOS**: search created and saved playlists by name. Each page remembers its list or grid layout.
+- **macOS**: filter playlist songs to those available offline through downloads or a complete audio cache.
+- The now-playing page uses a dedicated layout for recognized instrumentals, with cover art, composer or artist credits, and playback time. Vinyl mode keeps the turntable.
 - **macOS**: start and seek uncached FLAC, MP3 and M4A audio through bounded HTTP range reads; retain high-resolution effects and paused intent, and report unavailable seek indexes or unsupported range responses without downloading the whole file. VBR MP3 positioning depends on its seek index precision.
 - **macOS**: add personal profiles with playlists, following, followers, posts, a following feed and listening charts, plus a message center for private-message history, comments, mentions, notifications and unread counts; paged data stays isolated to the signed-in account.
 - **macOS**: expand playback quality choices according to active VIP and SVIP benefits, including Hi-Res, master and spatial formats; preserve the original sample rate for high-resolution sources, use native rendering for spatial audio and apply the eligible quality to downloads.
@@ -62,7 +66,7 @@
 - **macOS**: share one compact playback bar across browsing and now-playing pages, with centered transport controls, visible volume and output controls, and one button for ordered, shuffle and repeat-one modes.
 - **macOS**: restyle the vinyl player with fine grooves, a slim tonearm, an unobstructed album label and stationary reflections.
 - **macOS**: give the lyrics-page title more space below the window controls and shorten English navigation labels to Recent and Cloud.
-- Compact headers and aligned cover grids simplify profile and message pages. The main window now fits at 420 points wide, with secondary playback controls under More.
+- Compact headers and aligned cover grids simplify profile and message pages. The main window fits at 420 points wide with centered playback controls and secondary controls under More. A playback bar narrower than 480 points hides the track title and artist while keeping the cover and progress bar.
 - **macOS**: keep back and forward arrows beside the window controls, support Command-[ and Command-], and restore complete page routes across navigation tabs.
 - **macOS**: add idle control hiding, adjustable playback transparency, vinyl tonearm progress and trackpad navigation; refine control hints and seek previews and hide scroll indicators.
 
@@ -78,10 +82,14 @@
 ### 新增
 
 - 可从播放栏或 Dock 打开悬浮播放器，在小窗内切换置顶。重新打开时会回到上次所在的显示器和位置。
-- 后台切歌提示可选每次切歌或仅主动切歌。每张歌单分别记住排序方式。
+- 后台切歌提示可选每次切歌或仅主动切歌。
 - 可从播放条把当前歌曲收藏到歌单。打开弹窗后切歌，收藏的仍是点击时的歌曲。
 - 云盘可按歌名、歌手、专辑或上传文件名搜索。从搜索结果开播时保留完整云盘队列。
 - 消息中心新增「全部标为已读」。各分类和未读私信并行处理，完成后从服务端刷新未读数。
+- **macOS**：歌单详情和每日推荐可在歌曲列表与封面网格间切换。每张歌单单独记住布局和排序。
+- **macOS**：我的歌单和收藏中的歌单支持按名称搜索，各自记住列表或网格布局。
+- **macOS**：歌单详情可筛选已下载或完整缓存的歌曲，方便离线收听。
+- **macOS**：识别到纯音乐时自动切换到专属播放页，展示封面、作曲或歌手和播放时间。黑胶模式保留唱盘。
 - **macOS**：通过有界的 HTTP 范围读取支持无缓存 FLAC、MP3、M4A 中途起播和跳转，保留高解析音效与暂停状态；缺少跳转索引或服务器不支持范围读取时明确提示，不再等待整首下载。可变码率 MP3 的定位精度取决于文件索引。
 - **macOS**：新增个人主页，可查看歌单、关注、粉丝、个人动态、关注动态和听歌排行；新增消息中心，可查看私信历史、评论、提及、通知和未读数量；分页数据按登录账号隔离。
 - **macOS**：根据有效的 VIP、SVIP 权益逐级开放音质选项，覆盖 Hi-Res、母带和空间音频；高解析音源保留原始采样率，空间音频使用原生渲染，下载也采用账号可用的音质。
@@ -128,7 +136,7 @@
 - **macOS**：浏览页与播放页共用紧凑底栏，播放控制居中，音量和输出设备直接可见；顺序、随机和单曲循环合为一个切换按钮。
 - **macOS**：黑胶播放器采用细密刻纹、纤细唱臂、完整封面和固定反光。
 - **macOS**：歌词页歌名移至窗口按钮下方，增加间距；英文导航名称缩短为 Recent 和 Cloud。
-- 个人页和消息页采用紧凑页头和对齐的封面网格。主窗口最窄支持 420 点，次要播放操作收进「更多」。
+- 个人页和消息页采用紧凑页头和对齐的封面网格。主窗口最窄支持 420 点，播放控件居中，次要播放操作收进「更多」。底栏宽度小于 480 点时隐藏歌名和歌手，保留封面和进度条。
 - **macOS**：前进、后退箭头固定在窗口控制键旁，支持 Command-[、Command-]，切换导航栏目后也能恢复完整页面路径。
 - **macOS**：新增播放控件闲置隐藏、可调背景透明度、唱臂进度显示和触控板导航；优化控件提示与进度预览，隐藏滚动条。
 

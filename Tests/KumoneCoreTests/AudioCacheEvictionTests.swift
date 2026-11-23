@@ -28,6 +28,24 @@ private func exists(_ url: URL) -> Bool {
 
 @Suite struct AudioCacheEvictionTests {
 
+    @Test func offlineSnapshotMatchesCompletedPlaybackFiles() async throws {
+        let directory = makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = EngineAudioCache(directory: directory, limitBytes: 0)
+        try write("1-standard-netease.mp3", bytes: 30, age: 120, in: directory)
+        let newest = try write("1-lossless-netease.flac", bytes: 60, age: 10, in: directory)
+        try write("2-exhigh-netease.mp3.part", bytes: 90, age: 2, in: directory)
+        try write("3-standard-netease.lrc", bytes: 20, age: 2, in: directory)
+        try write("4-exhigh-netease.mp3", bytes: 0, age: 2, in: directory)
+        #expect(await cache.cachedTrackIDs() == [1])
+        let selected = try #require(await cache.cachedAudio(trackID: 1))
+        #expect(selected.url.resolvingSymlinksInPath() == newest.resolvingSymlinksInPath())
+        #expect(selected.quality == "lossless")
+        #expect(await cache.cachedFileURL(trackID: 2) == nil)
+        try FileManager.default.removeItem(at: newest)
+        #expect(await cache.cachedAudio(trackID: 1)?.quality == "standard")
+    }
+
     @Test func evictsOldestFirstUntilUnderTheLimit() async throws {
         let directory = makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

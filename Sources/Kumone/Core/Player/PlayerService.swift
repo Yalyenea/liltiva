@@ -319,6 +319,8 @@ final class PlayerService: ObservableObject {
     /// Held while a downloaded file plays, so the download
     /// cannot be deleted from under it.
     private var offlinePlaybackLease: OfflinePlaybackLease?
+    /// An offline-filtered queue prefers files on this device, even online.
+    private var queuePrefersLocalAudio = false
     private let navigation = PlaybackNavigationQueue()
     private var networkState = DownloadNetworkState.unknown
     private var networkObservation: AnyCancellable?
@@ -420,7 +422,7 @@ final class PlayerService: ObservableObject {
     ///   lists that place in the Dock menu's recently played section; callers
     ///   playing an ad-hoc selection (search results, a single track) omit it.
     func play(tracks: [Track], source: PlaySource, startAt track: Track? = nil,
-              context: PlayContext? = nil) {
+              context: PlayContext? = nil, preferLocalAudio: Bool = false) {
         guard !tracks.isEmpty else { return }
         cancelContextPlayback()
         if let context { recordRecent(context) }
@@ -435,6 +437,7 @@ final class PlayerService: ObservableObject {
         }
         // FM disables repetition; a regular queue must restore its visible mode.
         repeatMode = playbackMode.repeatMode
+        queuePrefersLocalAudio = preferLocalAudio
         queue = tracks
         self.source = source
         playNextList.removeAll()
@@ -912,6 +915,7 @@ final class PlayerService: ObservableObject {
         isFMMode = true
         queueOrder = .listed
         repeatMode = .off
+        queuePrefersLocalAudio = false
         queue = []
         shuffledQueue = []
         playNextList = []
@@ -1146,7 +1150,7 @@ final class PlayerService: ObservableObject {
     }
 
     private func canReusePreparedSource(for track: Track) -> Bool {
-        guard let preparedSource else { return false }
+        guard !queuePrefersLocalAudio, let preparedSource else { return false }
         return preparedSource.trackID == track.id
             && preparedSource.quality == AccountStore.shared.playbackQuality
             && preparedSource.session == NeteaseClient.shared.authenticationFingerprint
@@ -1190,17 +1194,21 @@ final class PlayerService: ObservableObject {
             playLocalFile(lease.url, lease: lease, for: track, generation: generation, from: resumeAt)
             return
         }
-        if usesOfflineQueue {
-            // Without a network, the cache is the last place to look.
-            if let cached = await EngineAudioCache.shared.cachedFileURL(trackID: track.id) {
-                guard generation == resolveGeneration else { return }
+        if usesOfflineQueue || queuePrefersLocalAudio {
+            // Full cache files can be played without resolving a fresh URL,
+            // even when the online service would return only a trial.
+            let cached = await EngineAudioCache.shared.cachedAudio(trackID: track.id)
+            guard generation == resolveGeneration else { return }
+            if let cached {
                 isTrial = false
-                playLocalFile(cached, lease: nil, for: track, generation: generation, from: resumeAt)
+                playLocalFile(cached.url, lease: nil, for: track, generation: generation,
+                              from: resumeAt, quality: cached.quality)
                 return
             }
-            guard generation == resolveGeneration else { return }
-            unavailableOffline(track, generation: generation)
-            return
+            if usesOfflineQueue {
+                unavailableOffline(track, generation: generation)
+                return
+            }
         }
         let resolved: ResolvedSource?
         let requestFailure: String?
@@ -1601,7 +1609,7 @@ final class PlayerService: ObservableObject {
         // A prepared loader keeps downloading even when its PCM is suspended.
         // Wait for the current file's mirror so two large Hi-Res transfers
         // cannot split a connection that can sustain only one playing source.
-        let canPrefetch = !isBuffering && !usingRemoteSource
+        let canPrefetch = !queuePrefersLocalAudio && !isBuffering && !usingRemoteSource
             && (currentPartURL == nil || currentLocalURL != nil)
         // Keep an eligible in-flight preload intact when the current mirror
         // finishes or the queue publishes the same next song again.
@@ -1678,15 +1686,14 @@ final class PlayerService: ObservableObject {
                                fm: fmUpcoming, isFM: isFMMode, repeatAll: repeatMode == .all)
     }
 
-    /// A downloaded copy of the track. Online it must match the chosen quality
-    /// or better; offline, any quality will do.
+    /// Offline-filtered queues also accept a lower-quality download while online.
     private func acquireOfflineLease(for track: Track, reusing lease: OfflinePlaybackLease?) async -> OfflinePlaybackLease? {
         let scope = offlineAccountScope
         var lease = lease
         if lease == nil, let scope {
             lease = try? await OfflineStore.shared.acquire(accountScope: scope, trackID: track.id,
                 preferredQuality: AccountStore.shared.playbackQuality.rawValue,
-                allowLowerQuality: !networkState.connected)
+                allowLowerQuality: queuePrefersLocalAudio || !networkState.connected)
         }
         guard let lease else { return nil }
         guard scope == offlineAccountScope,
@@ -2005,8 +2012,9 @@ final class PlayerService: ObservableObject {
         startPlaying(session.currentTrack, userInitiated: true, resumeAt: session.progress)
     }
 
-    private func applyPlaybackSession(_ session: PlaybackSession) {
+    private func applyPlaybackSession(_ session: PlaybackSession, preferLocalAudio: Bool = false) {
         cancelContextPlayback()
+        queuePrefersLocalAudio = preferLocalAudio
         isHeartbeatMode = false
         queue = session.queue
         shuffledQueue = session.shuffled ? session.orderedQueue : []
@@ -2036,6 +2044,7 @@ final class PlayerService: ObservableObject {
 
     func suspendForAccountChange() {
         cancelContextPlayback()
+        queuePrefersLocalAudio = false
         isHeartbeatMode = false
         resetSoundEffect()
         resolveGeneration += 1
@@ -2052,7 +2061,8 @@ final class PlayerService: ObservableObject {
 
     private func persistState() {
         lastPlaybackCheckpoint = .now
-        let state = PlaybackState(session: playbackSession, recentContexts: recentContexts)
+        let state = PlaybackState(session: playbackSession, recentContexts: recentContexts,
+                                  preferLocalAudio: queuePrefersLocalAudio)
         PlaybackStateStorage.save(state, to: Self.stateFileURL)
     }
 
@@ -2067,7 +2077,7 @@ final class PlayerService: ObservableObject {
         if let session = state.session {
             do {
                 try session.validate()
-                applyPlaybackSession(session)
+                applyPlaybackSession(session, preferLocalAudio: state.preferLocalAudio)
                 NowPlayingManager.shared.updateMetadata(for: session.currentTrack, duration: duration)
                 // Restoring a paused session must load its lyrics without waiting for Play.
                 Task { [generation = resolveGeneration] in

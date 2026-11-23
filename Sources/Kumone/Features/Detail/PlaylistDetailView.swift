@@ -7,6 +7,8 @@ struct PlaylistDetailView: View {
     var recommendationContext: RecommendationContext?
 
     @StateObject private var model: PlaylistContent
+    @State private var offlineOnly = false
+    @AppStorage private var songLayout: PlaylistDisplayLayout
     @ObservedObject private var downloads = DownloadManager.shared
     // This page only sends playback commands; individual rows observe playback.
     private let player = PlayerService.shared
@@ -18,6 +20,7 @@ struct PlaylistDetailView: View {
         self.isLikedList = isLikedList
         self.recommendationContext = recommendationContext
         _model = StateObject(wrappedValue: PlaylistContent(playlistID: playlistID, sortDefaults: .standard))
+        _songLayout = AppStorage(wrappedValue: .list, "playlist.songLayout.\(playlistID)")
     }
 
     private var isOwnPlaylist: Bool {
@@ -34,6 +37,9 @@ struct PlaylistDetailView: View {
             onlineContent
                 .task(id: "\(playlistID):\(account.offlineScope ?? ""):\(downloads.network.isKnown):\(downloads.network.connected)") {
                     await loadPlaylist()
+                }
+                .task(id: offlineOnly ? account.offlineScope ?? "" : nil) {
+                    if offlineOnly { await downloads.refreshOfflineAvailability() }
                 }
                 .toolbar {
                     if model.errorMessage != nil, downloads.network.connected, model.detail != nil {
@@ -56,19 +62,21 @@ struct PlaylistDetailView: View {
     private var onlineContent: some View {
         Group {
             if model.loadedScope == account.offlineScope, let detail = model.detail {
-                let tracks = model.filteredTracks
-                TrackTable(
-                    trackIDs: tracks.map(\.id),
-                    header: AnyView(playlistHeader(detail)),
-                    footer: AnyView(VStack(spacing: 20) {
-                        playlistStatus(detail)
+                let availableIDs = offlineOnly ? downloads.offlinePlayableTrackIDs(for: account.offlineScope) : nil
+                let tracks = model.filteredTracks(availableIDs: availableIDs)
+                // Search alone keeps the collection shortcut's historical whole-playlist queue.
+                let collectionTracks = offlineOnly ? tracks : playable
+                PlaylistSongBrowser(layout: songLayout, trackIDs: tracks.map(\.id),
+                                    footerHeight: desktopFooterHeight(detail, resultsAreEmpty: tracks.isEmpty),
+                                    playCollection: { playCollection(detail, tracks: collectionTracks) }) {
+                    playlistHeader(detail, collectionTracks: collectionTracks)
+                } song: { layout in
+                    trackList(tracks, layout: layout)
+                } footer: {
+                    VStack(spacing: 20) {
+                        playlistStatus(detail, resultsAreEmpty: tracks.isEmpty)
                         PlayerClearanceSpacer()
-                    }.padding(.top, 20)),
-                    footerHeight: desktopFooterHeight(detail),
-                    playCollection: { playCollection(detail) }
-                ) { index in
-                    AnyView(trackList(tracks, layout: .singleRow(index))
-                        .padding(.horizontal, Theme.Layout.contentInset - 10))
+                    }
                 }
             } else {
                 ScrollView { playlistContents }
@@ -78,17 +86,18 @@ struct PlaylistDetailView: View {
         .navigationTitle(playlistTitle(model.loadedScope == account.offlineScope ? model.detail : nil))
     }
 
-    private func desktopFooterHeight(_ detail: PlaylistDetail) -> CGFloat {
+    private func desktopFooterHeight(_ detail: PlaylistDetail, resultsAreEmpty: Bool) -> CGFloat {
         let clearance = Theme.Layout.playerChromeClearance + Theme.Layout.scrollBreathingMargin + 20
         if model.isLoading || model.isLoadingMore { return clearance + 60 }
-        if model.tracks.isEmpty { return clearance + 100 }
+        if model.tracks.isEmpty || (offlineOnly && resultsAreEmpty) { return clearance + 100 }
         if model.tracks.count < detail.trackCount { return clearance + 40 }
         return clearance
     }
 
-    private func trackList(_ tracks: [Track], layout: TrackListView.Layout = .stack) -> some View {
+    private func trackList(_ tracks: [Track], layout: TrackListView.Layout) -> some View {
         TrackListView(
             tracks: tracks,
+            style: .playlistCompact,
             privileges: model.privileges,
             source: .playlist(playlistID),
             context: model.detail.map { .playlist(id: playlistID, name: $0.name) },
@@ -96,13 +105,14 @@ struct PlaylistDetailView: View {
             onRemoved: { track in Task { await model.remove(track) } },
             recommendationContext: recommendationContext,
             onRecommendationReduced: { model.replaceRecommendation($0, with: $1) },
-            layout: layout
+            layout: layout,
+            offlineOnly: offlineOnly
         )
     }
 
     @ViewBuilder
     private var playlistContents: some View {
-        playlistHeader(nil)
+        playlistHeader(nil, collectionTracks: [])
         if !model.isLoading {
             if let message = model.errorMessage {
                 ErrorStateView(message: message) { Task { await loadPlaylist() } }
@@ -116,7 +126,7 @@ struct PlaylistDetailView: View {
     }
 
     @ViewBuilder
-    private func playlistStatus(_ detail: PlaylistDetail) -> some View {
+    private func playlistStatus(_ detail: PlaylistDetail, resultsAreEmpty: Bool) -> some View {
         if model.isLoading || model.isLoadingMore {
             HStack {
                 Spacer()
@@ -126,6 +136,12 @@ struct PlaylistDetailView: View {
             .padding(.vertical, 12)
         } else if model.tracks.isEmpty {
             Text(detail.trackCount == 0 ? String(localized: "歌单暂无歌曲") : String(localized: "联网后载入歌曲"))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 32)
+        } else if offlineOnly && resultsAreEmpty {
+            Text(model.filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                 ? String(localized: "暂无可离线播放的歌曲") : String(localized: "没有匹配的歌曲"))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 32)
@@ -151,7 +167,7 @@ struct PlaylistDetailView: View {
         return detail?.name ?? preview?.title ?? summary?.name ?? String(localized: "歌单")
     }
 
-    private func playlistHeader(_ detail: PlaylistDetail?) -> some View {
+    private func playlistHeader(_ detail: PlaylistDetail?, collectionTracks: [Track]) -> some View {
         let coverURL = detail?.coverImgUrl?.resizedImageURL(384) ?? preview?.coverURL
             ?? summary?.coverURL?.resizedImageURL(384)
         return SongCollectionHeader(title: playlistTitle(detail)) {
@@ -177,7 +193,7 @@ struct PlaylistDetailView: View {
         } summary: {
             Color.clear
         } actions: {
-            if let detail { actionRow(detail) }
+            if let detail { actionRow(detail, collectionTracks: collectionTracks) }
             else if model.isLoading { pendingActions }
             else { Color.clear }
         }
@@ -189,20 +205,21 @@ struct PlaylistDetailView: View {
         }
     }
 
-    private func actionRow(_ detail: PlaylistDetail) -> some View {
-        SongCollectionActionRow {
+    private func actionRow(_ detail: PlaylistDetail, collectionTracks: [Track]) -> some View {
+        let showsSubscribe = !isLikedPlaylist && !isOwnPlaylist && account.isLoggedIn
+        return SongCollectionActionRow(searchWidth: showsSubscribe ? 220 : 180) {
             Button {
-                _ = playCollection(detail)
+                _ = playCollection(detail, tracks: collectionTracks)
             } label: {
                 Label("播放全部", systemImage: "play.fill")
             }
             .buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
             .collectionPlaybackHint()
-            .disabled(playable.isEmpty)
+            .disabled(collectionTracks.isEmpty)
         } secondary: {
             downloadButton(detail)
         } tertiary: {
-            if !isLikedPlaylist, !isOwnPlaylist, account.isLoggedIn {
+            if showsSubscribe {
                 Button {
                     toggleSubscribe(detail)
                 } label: {
@@ -212,14 +229,21 @@ struct PlaylistDetailView: View {
                 .accessibilityLabel(detail.subscribed ? String(localized: "已收藏") : String(localized: "收藏"))
                 .help(detail.subscribed ? String(localized: "已收藏") : String(localized: "收藏"))
             } else {
-                Color.clear
+                songLayoutButton
             }
         } search: {
             HStack(spacing: 8) {
-                PlaylistSortButton(selection: $model.sortOrder, isLikedPlaylist: isLikedPlaylist)
+                if showsSubscribe { songLayoutButton }
+                PlaylistOptionsButton(selection: $model.sortOrder, offlineOnly: $offlineOnly,
+                                      isLikedPlaylist: isLikedPlaylist)
                 playlistSearch
             }
         }
+    }
+
+    private var songLayoutButton: some View {
+        PlaylistDisplayLayoutButton(layout: $songLayout)
+            .accessibilityIdentifier("playlist-song-layout")
     }
 
     private var playlistSearch: some View {
@@ -245,11 +269,10 @@ struct PlaylistDetailView: View {
         }
     }
 
-    private func playCollection(_ detail: PlaylistDetail) -> Bool {
-        let tracks = playable
-        guard !tracks.isEmpty else { return false }
+    private func playCollection(_ detail: PlaylistDetail, tracks: [Track]) -> Bool {
+        guard model.loadedScope == account.offlineScope, !tracks.isEmpty else { return false }
         player.play(tracks: tracks, source: .playlist(playlistID),
-                    context: .playlist(id: playlistID, name: detail.name))
+                    context: .playlist(id: playlistID, name: detail.name), preferLocalAudio: offlineOnly)
         return true
     }
 
@@ -284,32 +307,51 @@ struct PlaylistDetailView: View {
     }
 }
 
-private struct PlaylistSortButton: View {
+private struct PlaylistOptionsButton: View {
+    private enum Option: Hashable {
+        case sort(PlaylistTrackSort)
+        case offlineOnly
+    }
+
     @Binding var selection: PlaylistTrackSort
+    @Binding var offlineOnly: Bool
     let isLikedPlaylist: Bool
     @State private var isPresented = false
-    @State private var highlighted: PlaylistTrackSort?
+    @State private var highlighted: Option?
 
     var body: some View {
         Button { isPresented.toggle() } label: {
-            Image(systemName: "arrow.up.arrow.down")
+            Image(systemName: offlineOnly ? "line.3.horizontal.decrease.circle.fill" : "arrow.up.arrow.down")
+                .foregroundStyle(offlineOnly ? Theme.accent : Color.primary)
         }
         .buttonStyle(SongCollectionActionStyle(iconOnly: true))
-        .accessibilityLabel("排序方式")
-        .accessibilityValue(Text(title(for: selection)))
-        .help("排序方式")
+        .accessibilityLabel("排序与筛选")
+        .accessibilityValue(offlineOnly ? Text("仅离线可听") : Text(title(for: selection)))
+        .help(offlineOnly ? Text("仅离线可听") : Text("排序与筛选"))
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(PlaylistTrackSort.allCases, id: \.self) { order in
-                    PopupRow(isSelected: selection == order, isHighlighted: highlighted == order,
-                             onHover: { if $0 { highlighted = order } }, action: { select(order) }) {
+                    PopupRow(isSelected: selection == order, isHighlighted: highlighted == .sort(order),
+                             onHover: { if $0 { highlighted = .sort(order) } }, action: { select(.sort(order)) }) {
                         Text(title(for: order))
                     }
                 }
+                Divider().padding(.vertical, 4)
+                Toggle("只看离线可听的歌曲", isOn: $offlineOnly)
+                    .toggleStyle(.switch)
+                    .help("包含已下载和已完整缓存的歌曲")
+                    .accessibilityHint("包含已下载和已完整缓存的歌曲")
+                    .controlSize(.small)
+                    .font(.system(size: 13))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(PopupRowBackground(isHighlighted: highlighted == .offlineOnly))
+                    .onHover { if $0 { highlighted = .offlineOnly } }
             }
             .padding(8)
             .frame(width: 212)
-            .popupKeyboardNavigation(items: PlaylistTrackSort.allCases, selection: selection,
+            .popupKeyboardNavigation(items: PlaylistTrackSort.allCases.map(Option.sort) + [.offlineOnly],
+                                     selection: .sort(selection),
                                      highlighted: $highlighted, onSelect: select,
                                      onDismiss: { isPresented = false })
             .popupSurface()
@@ -327,8 +369,13 @@ private struct PlaylistSortButton: View {
         }
     }
 
-    private func select(_ order: PlaylistTrackSort) {
-        selection = order
-        isPresented = false
+    private func select(_ option: Option) {
+        switch option {
+        case .sort(let order):
+            selection = order
+            isPresented = false
+        case .offlineOnly:
+            offlineOnly.toggle()
+        }
     }
 }

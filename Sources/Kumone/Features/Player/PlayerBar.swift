@@ -22,13 +22,24 @@ struct PlayerBar: View {
     var body: some View {
         GeometryReader { proxy in
             if proxy.size.width < 720 {
+                // Equal flexible wings keep Play at the window midpoint as the title and tools change.
                 HStack(spacing: 8) {
-                    songInfoSection(compact: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .clipped()
+                    Group {
+                        if proxy.size.width < 480 {
+                            artworkButton(size: 32)
+                                .trackSwipeContent(scale: 0.4)
+                        } else {
+                            songInfoSection(compact: true)
+                        }
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    .clipped()
                     transportControls(compact: true)
-                    compactMenu
-                    VolumeControl(showsVolume: $showsVolume)
+                    HStack(spacing: 8) {
+                        compactMenu
+                        VolumeControl(showsVolume: $showsVolume)
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
                 }
                 .padding(.horizontal, 12)
                 .frame(maxHeight: .infinity)

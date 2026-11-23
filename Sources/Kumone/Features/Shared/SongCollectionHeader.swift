@@ -131,6 +131,7 @@ struct SongCollectionActionStyle: ButtonStyle {
 /// Every action owns a fixed slot. Missing controls reserve the same space so
 /// switching collection types never moves another button or the search editor.
 struct SongCollectionActionRow<Primary: View, Secondary: View, Tertiary: View, Search: View>: View {
+    var searchWidth: CGFloat = 180
     @ViewBuilder var primary: () -> Primary
     @ViewBuilder var secondary: () -> Secondary
     @ViewBuilder var tertiary: () -> Tertiary
@@ -146,7 +147,7 @@ struct SongCollectionActionRow<Primary: View, Secondary: View, Tertiary: View, S
                 secondary().frame(width: 32, height: 32)
                 tertiary().frame(width: 32, height: 32)
                 Spacer(minLength: 0)
-                search().frame(width: min(180, max(0, proxy.size.width - primaryWidth - 96)), height: 32)
+                search().frame(width: min(searchWidth, max(0, proxy.size.width - primaryWidth - 96)), height: 32)
             }
         }
         .frame(height: 32)

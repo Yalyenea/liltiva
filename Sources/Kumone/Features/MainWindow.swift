@@ -60,11 +60,11 @@ struct MainWindow: View {
         guard !player.showNowPlaying else { return false }
         if let destination = path.last {
             switch destination {
-            case .playlist, .radarPlaylist: return true
+            case .playlist, .radarPlaylist, .daily: return true
             default: return false
             }
         }
-        return selection == .likedSongs && account.likedSongsPlaylist != nil
+        return selection == .daily || (selection == .likedSongs && account.likedSongsPlaylist != nil)
     }
 
     private func navigateHistory(forward: Bool) {

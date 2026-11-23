@@ -11,6 +11,8 @@ struct CollectionsView: View {
     }
 
     @State private var tab: Tab = .playlists
+    @State private var playlistQuery = ""
+    @AppStorage("library.subscribedPlaylists.layout") private var playlistLayout: PlaylistDisplayLayout = .grid
 
     @EnvironmentObject private var account: AccountStore
 
@@ -44,9 +46,9 @@ struct CollectionsView: View {
                         .help("刷新")
                         .disabled(account.isRefreshingSublists)
                     } tertiary: {
-                        Color.clear
+                        if tab == .playlists { PlaylistDisplayLayoutButton(layout: $playlistLayout) }
                     } search: {
-                        Color.clear
+                        if tab == .playlists { LibraryPlaylistSearchField(query: $playlistQuery) }
                     }
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
@@ -68,24 +70,10 @@ struct CollectionsView: View {
                 } else {
                     switch tab {
                     case .playlists:
-                        if account.subscribedPlaylists.isEmpty {
-                            EmptyStateView(icon: "rectangle.stack", title: "还没有收藏歌单")
-                                .frame(minHeight: 300)
-                        } else {
-                            CardGrid {
-                                ForEach(account.subscribedPlaylists) { playlist in
-                                    PlaylistCardLink(preview: .init(playlist)) { coverURL in
-                                        CoverCardBody(
-                                            coverURL: coverURL,
-                                            title: playlist.name,
-                                            subtitle: String(localized: "\(playlist.trackCount) 首")
-                                        )
-                                    }
-                                    .buttonStyle(.interactiveCard)
-                                }
-                            }
+                        LibraryPlaylistBrowser(playlists: account.subscribedPlaylists, query: playlistQuery,
+                                               layout: playlistLayout, emptyIcon: "rectangle.stack",
+                                               emptyTitle: "还没有收藏歌单")
                             .padding(.horizontal, Theme.Layout.contentInset)
-                        }
                     case .albums:
                         if account.likedAlbums.isEmpty {
                             EmptyStateView(icon: "square.stack", title: "还没有收藏专辑")

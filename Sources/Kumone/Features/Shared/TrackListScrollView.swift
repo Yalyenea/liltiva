@@ -26,3 +26,29 @@ struct TrackListScrollView<Header: View, Rows: View, Footer: View>: View {
         .clipped()
     }
 }
+
+/// Both playlist presentations use the same filtered track order, page header and playback actions.
+struct PlaylistSongBrowser<Header: View, Song: View, Footer: View>: View {
+    let layout: PlaylistDisplayLayout
+    let trackIDs: [Int]
+    var footerHeight: CGFloat? = nil
+    let playCollection: () -> Bool
+    @ViewBuilder var header: () -> Header
+    @ViewBuilder var song: (TrackListView.Layout) -> Song
+    @ViewBuilder var footer: () -> Footer
+
+    var body: some View {
+        switch layout {
+        case .list:
+            TrackTable(trackIDs: trackIDs, header: AnyView(header()), footer: AnyView(footer().padding(.top, 20)),
+                       footerHeight: footerHeight, rowHeight: TrackRowStyle.playlistCompact.desktopRowHeight + 1,
+                       playCollection: playCollection) { index in
+                AnyView(song(.singleRow(index)).padding(.horizontal, Theme.Layout.contentInset - 10))
+            }
+        case .grid:
+            PlaylistSongGrid(trackIDs: trackIDs, playCollection: playCollection, header: header, footer: footer) { index in
+                song(.gridItem(index))
+            }
+        }
+    }
+}

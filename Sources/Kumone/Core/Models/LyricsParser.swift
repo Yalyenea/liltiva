@@ -23,11 +23,16 @@ struct LyricLine: Identifiable, Hashable {
 }
 
 struct ParsedLyrics: Hashable {
+    struct Instrumental: Hashable {
+        let composer: String?
+    }
+
     var lines: [LyricLine] = []
-    var isInstrumental = false
+    var instrumental: Instrumental?
     var contributor: String?
     var translationContributor: String?
 
+    var isInstrumental: Bool { instrumental != nil }
     var isEmpty: Bool { lines.isEmpty }
 
     /// Index of the active line for a playback position.
@@ -110,18 +115,19 @@ enum LyricsParser {
         out.contributor = response.lyricUser?.nickname
         out.translationContributor = response.transUser?.nickname
 
-        guard let raw = response.lrc?.lyric, !raw.isEmpty else { return out }
+        let raw = response.lrc?.lyric ?? ""
         var main = parseLRC(raw)
-
-        // Instrumental marker handling (mirrors YesPlayMusic).
-        let instrumentalMarker = "纯音乐，请欣赏"
-        if main.count <= 10, main.contains(where: { $0.text.contains(instrumentalMarker) }) {
-            out.isInstrumental = true
-            main.removeAll { line in
-                line.text.contains(instrumentalMarker)
-                    || line.text.range(of: #"^作(词|曲)\s*[:：]"#, options: .regularExpression) != nil
-            }
-            if main.isEmpty {
+        let yrc = response.yrc?.lyric ?? ""
+        let yrcLines = parseYRC(yrc)
+        // A missing transcription and an explicitly instrumental recording have
+        // different presentations. Check both transcriptions for sung lines.
+        if raw.contains("纯音乐") || yrcLines.contains(where: { isInstrumentalMarker($0.text) }) {
+            let untimedLines = raw.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.hasPrefix("[") && !$0.hasPrefix("{") }
+            if let instrumental = instrumentalCredits(in: main.map(\.text) + yrcLines.map(\.text) + untimedLines,
+                                                       metadata: [raw, yrc]) {
+                out.instrumental = instrumental
                 return out
             }
         }
@@ -131,10 +137,7 @@ enum LyricsParser {
             LyricLine(id: idx, time: pair.time, text: pair.text)
         }
         // Prefer verbatim (word-by-word) lines when the song has them.
-        if let yrcRaw = response.yrc?.lyric, !yrcRaw.isEmpty {
-            let yrcLines = parseYRC(yrcRaw)
-            if !yrcLines.isEmpty { lines = yrcLines }
-        }
+        if !yrcLines.isEmpty { lines = yrcLines }
 
         func merge(_ body: String?, into keyPath: WritableKeyPath<LyricLine, String?>) {
             guard let body, !body.isEmpty else { return }
@@ -176,5 +179,42 @@ enum LyricsParser {
 
         out.lines = lines
         return out
+    }
+
+    private static func isInstrumentalMarker(_ text: String) -> Bool {
+        text.wholeMatch(of: #/纯音乐\s*[,，]\s*请您?欣赏。?/#) != nil
+    }
+
+    private static func instrumentalCredits(in texts: [String], metadata: [String]) -> ParsedLyrics.Instrumental? {
+        guard texts.contains(where: isInstrumentalMarker) else { return nil }
+        var composers: [String] = []
+        func include(_ role: String, _ name: String) {
+            if role == "作曲", !name.isEmpty, name != "无", !composers.contains(name) {
+                composers.append(name)
+            }
+        }
+        for text in texts where !text.isEmpty && !isInstrumentalMarker(text) {
+            guard let (role, name) = credit(in: text) else { return nil }
+            include(role, name)
+        }
+        // NetEase also places credits in JSON lines, outside the timed body.
+        struct CreditLine: Decodable {
+            struct Part: Decodable { let tx: String }
+            let c: [Part]
+        }
+        for body in metadata {
+            for line in body.split(whereSeparator: \.isNewline) where line.first == "{" {
+                guard let data = try? JSONDecoder().decode(CreditLine.self, from: Data(line.utf8)),
+                      let (role, name) = credit(in: data.c.map(\.tx).joined()) else { continue }
+                include(role, name)
+            }
+        }
+        return .init(composer: composers.isEmpty ? nil : composers.joined(separator: " / "))
+    }
+
+    private static func credit(in text: String) -> (role: String, name: String)? {
+        guard let match = text.wholeMatch(of: #/(作曲|作词|编曲|制作人|演奏|指挥|混音|录音|母带)\s*[:：]\s*(.*)/#)
+        else { return nil }
+        return (String(match.1), String(match.2).trimmingCharacters(in: .whitespaces))
     }
 }

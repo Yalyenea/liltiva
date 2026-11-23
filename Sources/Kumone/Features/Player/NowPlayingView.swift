@@ -8,6 +8,7 @@ struct NowPlayingView: View {
     @EnvironmentObject private var settings: SettingsManager
     @EnvironmentObject private var artworkStore: NowPlayingArtworkStore
     @EnvironmentObject private var nowPlayingIdle: NowPlayingIdleController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var highlightedOption: PlaybackOption?
 
     private enum PlaybackOption: Hashable {
@@ -64,7 +65,7 @@ struct NowPlayingView: View {
     /// lyrics layout has breathing room without moving the header buttons.
     private var playbackContent: some View {
         VStack(spacing: 0) {
-            if settings.nowPlayingMode == .lyrics {
+            if settings.nowPlayingMode == .lyrics, player.lyrics?.instrumental == nil {
                 trackMetaView
                     .trackSwipeContent()
                     .padding(.horizontal, 32)
@@ -215,7 +216,7 @@ struct NowPlayingView: View {
         .opacity(playbackBackgroundOpacity)
         .ignoresSafeArea()
         .animation(AppAnimation.smooth, value: settings.transparentPlayback)
-        .animation(.easeInOut(duration: 0.8), value: colors)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.8), value: colors)
     }
 
     private var playbackBackgroundOpacity: Double {
@@ -237,7 +238,13 @@ struct NowPlayingView: View {
 
     @ViewBuilder
     private func playbackLayout(size: CGSize) -> some View {
-        if settings.nowPlayingMode == .lyrics {
+        if let instrumental = player.lyrics?.instrumental, let track = player.currentTrack {
+            InstrumentalNowPlayingView(track: track, credits: instrumental, size: size,
+                                       showsTurntable: settings.nowPlayingMode == .vinyl,
+                                       onOpenDestination: onOpenDestination) { artworkSize in
+                albumPresentation(size: artworkSize)
+            }
+        } else if settings.nowPlayingMode == .lyrics {
             lyricsColumn(centered: true)
                 .frame(maxWidth: 900)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -328,8 +335,8 @@ struct NowPlayingView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .shadow(color: .black.opacity(0.2), radius: 12, y: 6)
         .animation(.easeIn(duration: 0.25), value: artworkImage != nil)
-        .scaleEffect(player.isPlaying ? 1 : 0.95)
-        .animation(AppAnimation.bouncy, value: player.isPlaying)
+        .scaleEffect(player.isPlaying || reduceMotion ? 1 : 0.95)
+        .animation(reduceMotion ? nil : AppAnimation.bouncy, value: player.isPlaying)
     }
 
     private var trackMetaView: some View {
@@ -486,16 +493,6 @@ private struct NowPlayingLyricsColumn: View {
                 }
                 .lyricsScrollTracking(isUserScrolling: $isUserScrolling)
             }
-        } else if player.lyrics?.isInstrumental == true {
-            VStack(spacing: 10) {
-                Image(systemName: "music.quarternote.3")
-                    .font(.system(size: 36, weight: .light))
-                    .foregroundStyle(.white.opacity(0.4))
-                Text("纯音乐，请欣赏")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.white.opacity(0.6))
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if player.lyrics != nil {
             Text("暂无歌词")
                 .foregroundStyle(.white.opacity(0.6))

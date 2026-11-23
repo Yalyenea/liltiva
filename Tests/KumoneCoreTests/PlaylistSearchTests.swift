@@ -51,6 +51,26 @@ struct PlaylistSearchTests {
         #expect(model.filteredTracks.map(\.id) == [1])
     }
 
+    @Test func offlineAvailabilityCombinesWithSearchAndSort() throws {
+        let model = PlaylistContent(playlistID: 1)
+        model.tracks = [
+            try track(id: 1, name: "Song 10"),
+            try track(id: 2, name: "Song 2"),
+            try track(id: 3, name: "Other"),
+            try track(id: 4, name: "Song 1"),
+        ]
+        model.sortOrder = .songName
+        model.filter = "song"
+
+        #expect(model.filteredTracks(availableIDs: [1, 2, 3]).map(\.id) == [2, 1])
+        #expect(model.filteredTracks(availableIDs: [3]).isEmpty)
+        #expect(model.filteredTracks(availableIDs: nil).map(\.id) == [4, 2, 1])
+
+        model.filter = ""
+        #expect(model.filteredTracks(availableIDs: [1, 2, 3]).map(\.id) == [3, 2, 1])
+        #expect(model.filteredTracks(availableIDs: []).isEmpty)
+    }
+
     @Test(arguments: [
         (PlaylistTrackSort.addedNewestFirst, [30, 10, 20]),
         (.addedOldestFirst, [20, 10, 30]),

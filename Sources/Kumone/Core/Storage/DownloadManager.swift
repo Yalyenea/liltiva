@@ -60,6 +60,13 @@ final class DownloadManager: ObservableObject {
                                       transport: BackgroundDownloadTransport(inbox: root.appendingPathComponent("inbox")),
                                       accountScope: AccountStore.shared.offlineScope)
         if !KumonePaths.isOfflineUITest { manager.monitorNetwork() }
+        let changes = EngineAudioCache.shared.availabilityChanges
+        manager.cacheObservation = Task { [weak manager] in
+            for await _ in changes {
+                guard let manager else { return }
+                await manager.refreshCachedTracks()
+            }
+        }
         Task { await manager.start() }
         return manager
     }()
@@ -79,7 +86,17 @@ final class DownloadManager: ObservableObject {
     private(set) var offlineTracksByID: [Int: OfflineLibraryTrack] = [:]
     /// Songs the platform's song cache can play without the network. Downloads
     /// know nothing about the cache, but a row offline needs one answer.
-    private(set) var cachedTrackIDs: Set<Int> = []
+    @Published private(set) var cachedTrackIDs: Set<Int> = []
+    // A verified file is playable even when its display metadata is still being fetched.
+    private var verifiedDownloadIDs: Set<Int> = []
+    private var availabilityRevision = 0
+    private var cacheScanID = 0
+    private var cacheObservation: Task<Void, Never>?
+
+    func offlinePlayableTrackIDs(for scope: String?) -> Set<Int> {
+        guard let scope, scope == accountScope else { return cachedTrackIDs }
+        return cachedTrackIDs.union(verifiedDownloadIDs)
+    }
     private(set) var jobsByTrackID: [Int: DownloadJob] = [:]
     private(set) var pendingJobsByTrackID: [Int: DownloadJob] = [:]
     func isDownloaded(trackID: Int) -> Bool { downloadedTrackIDs.contains(trackID) }
@@ -263,6 +280,8 @@ final class DownloadManager: ObservableObject {
         libraryScanID = UUID()
         libraryMergedTrackIDs = []
         accountScope = scope
+        verifiedDownloadIDs = []
+        availabilityRevision += 1
         offlineTracks = []
         pendingDisplayJobs.removeAll()
         for job in catalog.jobs where job.accountScope != scope {
@@ -483,7 +502,11 @@ final class DownloadManager: ObservableObject {
         pendingDisplayJobs.subtract(cancelledIDs)
         scheduleMetadata()
         progress.values = progress.values.filter { !cancelledIDs.contains($0.key) }
-        if !deletingTracks.isEmpty { offlineTracks.removeAll { deletingTracks.contains($0.id) } }
+        if !deletingTracks.isEmpty {
+            verifiedDownloadIDs.subtract(deletingTracks)
+            availabilityRevision += 1
+            offlineTracks.removeAll { deletingTracks.contains($0.id) }
+        }
         publish()
         try? await persist()
         for job in cancelled {
@@ -967,6 +990,9 @@ final class DownloadManager: ObservableObject {
         }
         guard libraryScanID == requestID, accountScope == scope, !Task.isCancelled else { return }
         let merged = libraryMergedTrackIDs
+        verifiedDownloadIDs = Self.playableIDs(in: available).subtracting(merged)
+            .union(verifiedDownloadIDs.intersection(merged))
+        availabilityRevision += 1
         offlineTracks = (result.filter { !merged.contains($0.id) } + offlineTracks.filter { merged.contains($0.id) })
             .sorted(by: Self.precedes)
         let availableIDs = Set(available.map(\.id))
@@ -996,10 +1022,33 @@ final class DownloadManager: ObservableObject {
     }
 
     func refreshCachedTracks() async {
+        cacheScanID += 1
+        let scan = cacheScanID
         let ids = await cachedTracks()
-        guard ids != cachedTrackIDs else { return }
+        guard scan == cacheScanID, ids != cachedTrackIDs else { return }
         cachedTrackIDs = ids
         refreshTrackStates()
+    }
+
+    private static func playableIDs(in records: [OfflineAudioRecord]) -> Set<Int> {
+        Set(records.lazy.filter { $0.descriptor.identity.source == "netease" }.map { $0.descriptor.identity.trackID })
+    }
+
+    func refreshOfflineAvailability() async {
+        // Recheck external deletions once when the filter opens, without reading song metadata per row.
+        let revision = availabilityRevision
+        async let cacheRefresh: Void = refreshCachedTracks()
+        if let scope = accountScope, let records = try? await store.availableRecords(accountScope: scope),
+           scope == accountScope, revision == availabilityRevision, !Task.isCancelled {
+            let ids = Self.playableIDs(in: records)
+            if ids != verifiedDownloadIDs {
+                objectWillChange.send()
+                verifiedDownloadIDs = ids
+                availabilityRevision += 1
+                refreshTrackStates()
+            }
+        }
+        await cacheRefresh
     }
 
     static func platformCachedTrackIDs() async -> Set<Int> {
@@ -1019,8 +1068,14 @@ final class DownloadManager: ObservableObject {
         let scanID = libraryScanID
         guard let records = try? await store.availableRecords(accountScope: scope, trackID: trackID) else { return }
         guard libraryScanID == scanID, accountScope == scope, !Task.isCancelled else { return }
+        let playable = records.contains { $0.descriptor.identity.source == "netease" }
+        if verifiedDownloadIDs.contains(trackID) != playable {
+            objectWillChange.send()
+            if playable { verifiedDownloadIDs.insert(trackID) } else { verifiedDownloadIDs.remove(trackID) }
+        }
+        availabilityRevision += 1
+        libraryMergedTrackIDs.insert(trackID)
         guard !records.isEmpty else {
-            libraryMergedTrackIDs.insert(trackID)
             offlineTracks.removeAll { $0.id == trackID }
             return
         }
@@ -1030,7 +1085,6 @@ final class DownloadManager: ObservableObject {
         let entry = OfflineLibraryTrack(track: track, assets: records)
         var merged = offlineTracks.filter { $0.id != trackID }
         merged.insert(entry, at: merged.firstIndex { Self.precedes(entry, $0) } ?? merged.endIndex)
-        libraryMergedTrackIDs.insert(trackID)
         offlineTracks = merged
     }
 
@@ -1090,7 +1144,7 @@ final class DownloadManager: ObservableObject {
         // A cached copy only stands in when the network is gone; online, the
         // song's own playability decides, as it does upstream.
         let cachedOffline = network.isKnown && !network.connected && cachedTrackIDs.contains(state.trackID)
-        let isOffline = offlineTracksByID[state.trackID] != nil || cachedOffline
+        let isOffline = verifiedDownloadIDs.contains(state.trackID) || cachedOffline
         state.apply(.init(jobID: job?.id, status: job?.status, isDownloaded: downloadedTrackIDs.contains(state.trackID),
                           isOffline: isOffline, needsNetwork: network.isKnown && !network.connected && !isOffline,
                           accountScope: accountScope))

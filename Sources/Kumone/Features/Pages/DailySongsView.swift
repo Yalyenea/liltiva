@@ -3,20 +3,22 @@ import SwiftUI
 struct DailySongsView: View {
     @StateObject private var model = CachedContent<[Track]>()
     @State private var filter = ""
+    @AppStorage("playlist.songLayout.daily") private var songLayout: PlaylistDisplayLayout = .list
 
     private let player = PlayerService.shared
     @EnvironmentObject private var account: AccountStore
 
     var body: some View {
         let displayed = filteredTracks
-        TrackListScrollView(trackIDs: displayed.map(\.id), spacing: 14,
-                            playCollection: playCollection) {
+        PlaylistSongBrowser(layout: songLayout, trackIDs: displayed.map(\.id), playCollection: playCollection) {
             header
                 .padding(.horizontal, Theme.Layout.contentInset)
                 .padding(.top, 16)
-        } rows: { layout in
+                .padding(.bottom, 14)
+        } song: { layout in
             TrackListView(
                 tracks: displayed,
+                style: .playlistCompact,
                 source: .daily,
                 context: .daily,
                 recommendationContext: .daily,
@@ -32,7 +34,6 @@ struct DailySongsView: View {
                 },
                 layout: layout
             )
-            .padding(.horizontal, Theme.Layout.contentInset - 10)
         } footer: {
             VStack(spacing: 16) {
                 status
@@ -106,7 +107,7 @@ struct DailySongsView: View {
                 .accessibilityLabel("刷新").help("刷新")
                 .disabled(model.isRefreshing || account.authenticatedAccountID == nil)
             } tertiary: {
-                Color.clear
+                PlaylistDisplayLayoutButton(layout: $songLayout)
             } search: {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")

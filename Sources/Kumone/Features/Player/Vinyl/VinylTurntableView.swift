@@ -11,6 +11,7 @@ public struct VinylTurntableView: View {
     public var onTap: (() -> Void)? = nil
     @State private var isTransitioningTrack = false
     @ObservedObject private var windowVisibility = MainWindowVisibility.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         artworkImage: PlatformImage?,
@@ -47,7 +48,7 @@ public struct VinylTurntableView: View {
             SpinningVinylDisc(
                 artworkImage: artworkImage,
                 discSize: discSize,
-                spinning: isPlaying && !isTransitioningTrack
+                spinning: isPlaying && !reduceMotion && !isTransitioningTrack
                     && windowVisibility.isVisible
             )
             .overlay { recordReflection(size: discSize) }
@@ -61,7 +62,8 @@ public struct VinylTurntableView: View {
             VinylTonearmView(
                 isPlaying: isPlaying && !isTransitioningTrack,
                 duration: duration,
-                height: armHeight
+                height: armHeight,
+                reduceMotion: reduceMotion
             )
             .offset(x: discSize * 0.03)
             .allowsHitTesting(false)
@@ -69,6 +71,7 @@ public struct VinylTurntableView: View {
         }
         .frame(width: stageWidth, height: stageHeight, alignment: .top)
         .onChange(of: trackId) { _ in
+            guard !reduceMotion else { return }
             // Temporarily lift tonearm on track change
             isTransitioningTrack = true
             Task { @MainActor in

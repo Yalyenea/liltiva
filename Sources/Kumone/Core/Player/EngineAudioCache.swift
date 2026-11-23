@@ -24,6 +24,9 @@ actor EngineAudioCache {
 
     private let directory: URL
     private var inflight: [Key: Task<URL, Error>] = [:]
+    // A burst of writes or evictions needs just one fresh availability snapshot.
+    private let changes = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    nonisolated var availabilityChanges: AsyncStream<Void> { changes.stream }
     private(set) var limitBytes: Int64
     /// Resolved paths of files a deck currently has open (or is about to), as
     /// last reported by the player. Lock-protected rather than actor-isolated
@@ -62,18 +65,19 @@ actor EngineAudioCache {
     /// Any complete cached file of the track, newest first: offline there is
     /// no network answer to derive a key from.
     func cachedFileURL(trackID: Int) -> URL? {
-        let prefix = "\(trackID)-"
-        return allFiles()
-            .filter { $0.url.lastPathComponent.hasPrefix(prefix) && !Self.isAuxiliary($0.url) }
-            .max { $0.modified < $1.modified }?.url
+        cachedAudio(trackID: trackID)?.url
+    }
+
+    func cachedAudio(trackID: Int) -> (url: URL, quality: String)? {
+        let newest = allFiles().filter { $0.audioIdentity?.id == trackID }
+            .max { $0.modified < $1.modified }
+        guard let newest, let quality = newest.audioIdentity?.quality else { return nil }
+        return (newest.url, quality)
     }
 
     /// Tracks with a complete cached file, for offline availability.
     func cachedTrackIDs() -> Set<Int> {
-        Set(allFiles().compactMap { entry in
-            guard !Self.isAuxiliary(entry.url) else { return nil }
-            return Int(entry.url.lastPathComponent.prefix { $0 != "-" })
-        })
+        Set(allFiles().compactMap { $0.audioIdentity?.id })
     }
 
     private static func isAuxiliary(_ url: URL) -> Bool {
@@ -105,6 +109,7 @@ actor EngineAudioCache {
         }
         try FileManager.default.moveItem(at: part, to: final)
         evictIfNeeded(sparing: final)
+        changes.continuation.yield()
         return final
     }
 
@@ -133,6 +138,7 @@ actor EngineAudioCache {
             }
             try FileManager.default.moveItem(at: temp, to: final)
             evictIfNeeded(sparing: final)
+            changes.continuation.yield()
             return final
         }
         inflight[key] = task
@@ -190,6 +196,7 @@ actor EngineAudioCache {
         limitBytes = max(0, bytes)
         UserDefaults.standard.set(limitBytes, forKey: SettingsManager.Keys.audioCacheLimit)
         evictIfNeeded(sparing: nil)
+        changes.continuation.yield()
     }
 
     func totalUsageBytes() -> Int64 {
@@ -199,6 +206,7 @@ actor EngineAudioCache {
     func removeAll() {
         try? FileManager.default.removeItem(at: directory)
         ensureDirectory()
+        changes.continuation.yield()
     }
 
     // MARK: - Paths
@@ -229,17 +237,25 @@ actor EngineAudioCache {
         let url: URL
         let size: Int64
         let modified: Date
+        let isReadableFile: Bool
+        var audioIdentity: (id: Int, quality: String)? {
+            guard isReadableFile, size > 0, !url.pathExtension.isEmpty, !EngineAudioCache.isAuxiliary(url) else { return nil }
+            let parts = url.deletingPathExtension().lastPathComponent.split(separator: "-", maxSplits: 2)
+            guard parts.count == 3, let id = Int(parts[0]) else { return nil }
+            return (id, String(parts[1]))
+        }
     }
 
     private func allFiles() -> [Entry] {
-        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey, .isReadableKey]
         guard let urls = try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: keys) else { return [] }
         return urls.compactMap { url in
             guard let values = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
             return Entry(url: url,
                          size: Int64(values.fileSize ?? 0),
-                         modified: values.contentModificationDate ?? .distantPast)
+                         modified: values.contentModificationDate ?? .distantPast,
+                         isReadableFile: values.isRegularFile == true && values.isReadable == true)
         }
     }
 

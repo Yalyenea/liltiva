@@ -72,6 +72,7 @@ private final class DownloadHarness {
 
     init(resolver: DownloadManager.Resolver? = nil, online: Bool = true, expensive: Bool = false,
          metadataReader: ((Int, String) async -> Track?)? = nil, freeBytes: Int64? = nil,
+         cachedTracks: @escaping () async -> Set<Int> = { [] },
          metadataFetcher: @escaping DownloadManager.MetadataFetcher = { _, _ in },
          retrySleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("kumone-download-tests-\(UUID())")
@@ -87,7 +88,7 @@ private final class DownloadHarness {
         transport = FakeDownloadTransport(inbox: root.appendingPathComponent("inbox"))
         manager = DownloadManager(store: store, metadata: metadata, persistence: persistence, transport: transport,
                                   accountScope: "test-account", resolver: resolver ?? Self.resolve, metadataFetcher: metadataFetcher,
-                                  metadataReader: metadataReader, cachedTracks: { [] }, retrySleep: retrySleep)
+                                  metadataReader: metadataReader, cachedTracks: cachedTracks, retrySleep: retrySleep)
         manager.setNetwork(.init(connected: online, expensive: expensive, constrained: false))
     }
 
@@ -176,6 +177,22 @@ private final class DownloadMetadataGate {
 @Suite("Persistent downloads", .serialized, .timeLimit(.minutes(1)))
 @MainActor
 struct DownloadManagerTests {
+    @Test func offlineFilterUnionsCacheAndCurrentAccountsVerifiedFiles() async throws {
+        let h = try DownloadHarness(cachedTracks: { [2] })
+        defer { h.close() }
+        let descriptor = h.fixture.descriptor
+        try await h.store.importFixture(h.fixture.data, descriptor: descriptor)
+        await h.manager.refreshOfflineAvailability()
+        #expect(h.manager.offlinePlayableTrackIDs(for: "test-account") == [1, 2])
+        #expect(h.manager.offlinePlayableTrackIDs(for: "other-account") == [2])
+        // A stale download record must disappear when the file is removed on disk.
+        let lease = try #require(try await h.store.acquire(accountScope: "test-account", trackID: 1, preferredQuality: "exhigh"))
+        try await h.store.release(lease)
+        try FileManager.default.removeItem(at: lease.url)
+        await h.manager.refreshOfflineAvailability()
+        #expect(h.manager.offlinePlayableTrackIDs(for: "test-account") == [2])
+    }
+
     @Test(arguments: [true, false])
     func metadataQueueBoundsConcurrencyAndDrainsWithoutRetryingFailures(succeeds: Bool) async throws {
         let gate = DownloadMetadataGate()

@@ -24,7 +24,8 @@ struct PlaybackStateStorageTests {
                                       repeatMode: "all", shuffled: true,
                                       isFM: false, progress: 95.5)
         let contexts = [PlayContext.playlist(id: 7, name: "Recent playlist")]
-        let state = PlaybackState(session: hasSession ? session : nil, recentContexts: contexts)
+        let state = PlaybackState(session: hasSession ? session : nil, recentContexts: contexts,
+                                  preferLocalAudio: hasSession)
         let data = try JSONEncoder().encode(state)
         let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(object["queue"] == nil)
@@ -34,17 +35,22 @@ struct PlaybackStateStorageTests {
         #expect(object["queueOrder"] == nil)
         let restored = try JSONDecoder().decode(PlaybackState.self, from: data)
         #expect(restored.session == state.session)
+        #expect(restored.preferLocalAudio == hasSession)
         #expect(restored.recentContexts == contexts)
         #expect(restored.legacy == nil)
 
         if hasSession {
+            let transferable = try #require(object["session"] as? [String: Any])
+            #expect(transferable["preferLocalAudio"] == nil)
             // Older development files carried both forms. Only the session is
             // authoritative, even if its obsolete queue cannot be decoded.
             var combined = object
+            combined.removeValue(forKey: "preferLocalAudio")
             combined["queue"] = "obsolete"
             let combinedData = try JSONSerialization.data(withJSONObject: combined)
             let combinedState = try JSONDecoder().decode(PlaybackState.self, from: combinedData)
             #expect(combinedState.session == session)
+            #expect(!combinedState.preferLocalAudio)
             #expect(combinedState.legacy == nil)
         }
     }

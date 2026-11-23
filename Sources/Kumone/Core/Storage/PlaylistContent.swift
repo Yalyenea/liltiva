@@ -60,12 +60,17 @@ final class PlaylistContent: ObservableObject {
     }
 
     var filteredTracks: [Track] {
+        filteredTracks(availableIDs: nil)
+    }
+
+    func filteredTracks(availableIDs: Set<Int>?) -> [Track] {
         let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return orderedTracks }
-        return orderedTracks.filter {
-            $0.name.localizedStandardContains(query)
-                || $0.artistNames.localizedStandardContains(query)
-                || $0.album.name.localizedStandardContains(query)
+        guard availableIDs != nil || !query.isEmpty else { return orderedTracks }
+        return orderedTracks.filter { track in
+            if let availableIDs, !availableIDs.contains(track.id) { return false }
+            return query.isEmpty || track.name.localizedStandardContains(query)
+                || track.artistNames.localizedStandardContains(query)
+                || track.album.name.localizedStandardContains(query)
         }
     }
 

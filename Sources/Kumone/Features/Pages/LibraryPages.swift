@@ -78,7 +78,7 @@ struct RecentsView: View {
             LazyVStack(spacing: 1) {
                 ForEach(Array(records.enumerated()), id: \.element.song.id) { index, _ in recordRow(at: index) }
             }
-        case .singleRow(let index):
+        case .singleRow(let index), .gridItem(let index):
             recordRow(at: index)
         }
     }

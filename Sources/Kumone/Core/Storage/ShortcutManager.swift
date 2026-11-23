@@ -333,7 +333,15 @@ final class ShortcutManager: ObservableObject {
             }
 
             if event.charactersIgnoringModifiers?.lowercased() == shortcut.key && currentModifiers == shortcut.modifiers {
-                return executeAction(action, in: event.window)
+                // Left and right move between cards only while the grid owns keyboard focus.
+                if currentModifiers.isEmpty, let grid = event.window?.firstResponder as? PlaylistGridResponder,
+                   !PlayerService.shared.showNowPlaying, !PopupPresentation.isPresented, event.window?.attachedSheet == nil,
+                   grid === PlaylistGridResponder.active(in: event.window) {
+                    if action == .seekBackward, event.keyCode == 123 { return grid.perform?(.selectPreviousRow, false) == true }
+                    if action == .seekForward, event.keyCode == 124 { return grid.perform?(.selectNextRow, false) == true }
+                }
+                let verticalArrow = currentModifiers.isEmpty && [125, 126].contains(event.keyCode)
+                return executeAction(action, in: event.window, byGridRow: verticalArrow)
             }
         }
 
@@ -341,7 +349,7 @@ final class ShortcutManager: ObservableObject {
     }
 
     @discardableResult
-    func executeAction(_ action: ShortcutAction, in window: NSWindow? = nil) -> Bool {
+    func executeAction(_ action: ShortcutAction, in window: NSWindow? = nil, byGridRow: Bool = false) -> Bool {
         let window = window ?? NSApp.keyWindow
         let player = PlayerService.shared
         switch action {
@@ -351,8 +359,16 @@ final class ShortcutManager: ObservableObject {
             NotificationCenter.default.post(name: .focusLibrarySearch, object: window)
             return true
         case .searchPlaylist, .selectPreviousRow, .selectNextRow, .playSelectedRow, .playCurrentPlaylist:
-            guard !player.showNowPlaying, !PopupPresentation.isPresented, window?.attachedSheet == nil,
-                  let table = window?.contentView?.descendant(of: TrackTable.SongTable.self,
+            guard !player.showNowPlaying, !PopupPresentation.isPresented, window?.attachedSheet == nil else { return false }
+            if let grid = PlaylistGridResponder.active(in: window) {
+                if let editor = window?.firstResponder as? NSTextView,
+                   (editor.delegate as? ShortcutSearchField.Field)?.grid !== grid { return false }
+                if action == .playSelectedRow, window?.firstResponder !== grid { return false }
+                if action != .searchPlaylist, let control = window?.firstResponder as? NSControl,
+                   control !== grid.searchField { return false }
+                return grid.perform?(action, byGridRow) == true
+            }
+            guard let table = window?.contentView?.descendant(of: TrackTable.SongTable.self,
                       matching: { !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty }) else { return false }
             switch action {
             case .searchPlaylist: return table.focusSearch?() == true

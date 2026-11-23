@@ -131,6 +131,50 @@ struct ShortcutSettingsTests {
         #expect(table.selectedRow == 80)
     }
 
+    @Test func gridRoutesArrowsRemappedSelectionAndCollectionKeysWithinItsWindow() throws {
+        let suite = "liltiva-grid-shortcuts-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let manager = ShortcutManager(userDefaults: defaults)
+        let player = PlayerService.shared
+        let originalPage = player.showNowPlaying
+        defer { player.showNowPlaying = originalPage }
+        player.showNowPlaying = false
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let grid = PlaylistGridResponder()
+        window.contentView = grid
+        grid.isPresented = true
+        try #require(window.makeFirstResponder(grid))
+        var actions: [ShortcutAction] = []
+        var rowMoves: [Bool] = []
+        grid.perform = { action, byRow in
+            actions.append(action)
+            rowMoves.append(byRow)
+            return true
+        }
+        func press(_ key: String, code: UInt16, flags: NSEvent.ModifierFlags = []) throws -> Bool {
+            manager.handleKeyEvent(try keyEvent(code: code, key: key, flags: flags, windowNumber: window.windowNumber))
+        }
+        #expect(try press("f", code: 3))
+        #expect(try press("\u{F701}", code: 125))
+        #expect(try press("\u{F702}", code: 123))
+        #expect(try press("\r", code: 36))
+        #expect(try press("\r", code: 36, flags: .command))
+        try manager.setShortcut(.init(key: "n", modifiers: []), for: .selectNextRow)
+        #expect(try press("n", code: 45))
+        #expect(actions == [.searchPlaylist, .selectNextRow, .selectPreviousRow, .playSelectedRow, .playCurrentPlaylist, .selectNextRow])
+        #expect(rowMoves == [false, true, false, false, false, false])
+        let editor = NSTextView()
+        grid.addSubview(editor)
+        try #require(window.makeFirstResponder(editor))
+        #expect(try !press("n", code: 45))
+        #expect(try !press("\r", code: 36, flags: .command))
+        #expect(actions.count == 6)
+    }
+
     @Test func collectionShortcutRequiresAnAvailableListAndBrowsingContext() throws {
         let suite = "liltiva-shortcuts-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))

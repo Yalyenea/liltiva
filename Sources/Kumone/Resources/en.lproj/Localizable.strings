@@ -758,3 +758,13 @@
 "关闭悬浮播放器" = "Close Mini Player";
 "置顶悬浮播放器" = "Keep Mini Player on Top";
 "取消置顶悬浮播放器" = "Unpin Mini Player";
+"搜索歌单名称" = "Search playlists by name";
+"没有匹配的歌单" = "No Matching Playlists";
+"切换到列表视图" = "Switch to List View";
+"切换到网格视图" = "Switch to Grid View";
+"排序与筛选" = "Sort and Filter";
+"仅离线可听" = "Available Offline Only";
+"只看离线可听的歌曲" = "Available Offline";
+"包含已下载和已完整缓存的歌曲" = "Includes downloads and fully cached songs.";
+"暂无可离线播放的歌曲" = "No Songs Available Offline";
+"作曲" = "Composer";
