@@ -3,11 +3,27 @@ import SwiftUI
 struct ArtistDetailView: View {
     let artistID: Int
 
+    private enum Section: String, CaseIterable, Identifiable {
+        case songs, popular, albums, musicVideos, about
+        var id: Self { self }
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .songs: return "全部歌曲"
+            case .popular: return "热门单曲"
+            case .albums: return "专辑"
+            case .musicVideos: return "MV"
+            case .about: return "简介"
+            }
+        }
+    }
+
+    @State private var section: Section = .songs
     @State private var artist: ArtistSummary?
     @State private var hotSongs: [Track] = []
-    @State private var albums: [AlbumSummary] = []
-    @State private var epsAndSingles: [AlbumSummary] = []
+    @State private var cachedAlbums: [AlbumSummary] = []
     @State private var similar: [ArtistSummary] = []
+    @State private var similarError: String?
     @State private var isFollowed = false
     @State private var isLoading = true
     @State private var isRefreshing = false
@@ -15,105 +31,72 @@ struct ArtistDetailView: View {
     @State private var loadGeneration = 0
     @State private var contentIdentity: String?
     @State private var isFollowing = false
+    @StateObject private var songs: SocialPageModel<Track>
+    @StateObject private var albums: SocialPageModel<AlbumSummary>
+    @StateObject private var musicVideos: SocialPageModel<NeteaseAPI.ArtistMV>
     @ObservedObject private var downloads = DownloadManager.shared
 
     private let player = PlayerService.shared
     @EnvironmentObject private var account: AccountStore
+    init(artistID: Int) {
+        self.artistID = artistID
+        _songs = StateObject(wrappedValue: Self.catalogPage(key: NeteaseAPI.artistSongsCacheKey(id: artistID)) {
+            try await NeteaseAPI.artistSongPage(id: artistID, cursor: $0)
+        })
+        _albums = StateObject(wrappedValue: Self.catalogPage(key: "artist-releases:\(artistID)") {
+            try await NeteaseAPI.artistAlbumPage(id: artistID, cursor: $0)
+        })
+        _musicVideos = StateObject(wrappedValue: Self.catalogPage(key: "artist-mvs:\(artistID)") {
+            try await NeteaseAPI.artistMVPage(id: artistID, cursor: $0)
+        })
+    }
 
+    private static var catalogSession: String? {
+        guard AccountStore.shared.offlineScope != nil else { return nil }
+        return NeteaseClient.shared.authenticationFingerprint ?? "guest"
+    }
 
+    private static func catalogPage<Item: Codable & Sendable & Identifiable>(
+        key: String, load: @escaping SocialPageModel<Item>.Loader
+    ) -> SocialPageModel<Item> {
+        SocialPageModel(cacheKey: key, maxAge: 3600, session: { catalogSession }) { cursor in
+            guard DownloadManager.shared.network.connected else { throw URLError(.notConnectedToInternet) }
+            return try await load(cursor)
+        }
+    }
+
+    private var identity: String {
+        "\(artistID):\(account.offlineScope ?? "unbound"):\(NeteaseClient.shared.authenticationFingerprint ?? "guest")"
+    }
 
     var body: some View {
-        TrackListScrollView(trackIDs: hotSongs.map(\.id), style: .compact, spacing: 26) {
-            VStack(alignment: .leading, spacing: 26) {
-                if let artist {
-
-                        regularHeader(artist).padding(.horizontal, Theme.Layout.contentInset).padding(.top, 16)
-                    if let errorMessage {
-                        HStack {
-                            Text(errorMessage).foregroundStyle(.secondary)
-                            Button("重试") { Task { await load(force: true) } }
-                                .disabled(isRefreshing)
-                        }.font(.caption).padding(.horizontal, Theme.Layout.contentInset)
-                    }
-
-                    if !hotSongs.isEmpty {
-                        SectionHeader(title: "热门单曲")
-                            .padding(.horizontal, Theme.Layout.contentInset)
-                    }
-                } else if isLoading {
-                    loadingHeader
-                } else if let errorMessage {
-                    ErrorStateView(message: errorMessage) { Task { await load(force: true) } }
-                        .frame(minHeight: 400)
-                }
-            }
-        } rows: { layout in
-            TrackListView(tracks: hotSongs, style: .compact, source: .artist(artistID),
-                          context: artist.map { .artist(id: artistID, name: $0.name) }, layout: layout)
-                .padding(.horizontal, Theme.Layout.contentInset - 10)
-        } footer: {
-            VStack(alignment: .leading, spacing: 26) {
-                if !albums.isEmpty {
-                    SectionHeader(title: "专辑")
-                        .padding(.horizontal, Theme.Layout.contentInset)
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 16) {
-                            Spacer().frame(width: (Theme.Layout.contentInset) - 16)
-                            ForEach(albums) { album in
-                                albumCard(album)
-                            }
-                            Spacer().frame(width: (Theme.Layout.contentInset) - 16)
+        let requestID = "\(identity):\(downloads.network.connected)"
+        Group {
+            switch section {
+            case .songs, .popular:
+                songList
+            case .albums, .musicVideos, .about:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        pageHeader
+                        if artist != nil {
+                            catalogSection
                         }
+                        PlayerClearanceSpacer()
                     }
                 }
-
-                if !epsAndSingles.isEmpty {
-                    SectionHeader(title: "EP 与单曲")
-                        .padding(.horizontal, Theme.Layout.contentInset)
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 16) {
-                            Spacer().frame(width: (Theme.Layout.contentInset) - 16)
-                            ForEach(epsAndSingles) { album in
-                                albumCard(album)
-                            }
-                            Spacer().frame(width: (Theme.Layout.contentInset) - 16)
-                        }
-                    }
-                }
-
-                if !similar.isEmpty {
-                    SectionHeader(title: "相似歌手")
-                        .padding(.horizontal, Theme.Layout.contentInset)
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 16) {
-                            Spacer().frame(width: (Theme.Layout.contentInset) - 16)
-                            ForEach(similar) { sim in
-                                NavigationLink(value: Destination.artist(sim.id)) {
-                                    VStack(spacing: 8) {
-                                        CachedAsyncImage(url: sim.picUrl?.resizedImageURL(256))
-                                            .frame(width: 100, height: 100)
-                                            .clipShape(Circle())
-                                        Text(sim.name)
-                                            .font(.system(size: 12, weight: .medium))
-                                            .lineLimit(1)
-                                    }
-                                    .frame(width: 100)
-                                }
-                                .buttonStyle(.interactiveCard)
-                            }
-                            Spacer().frame(width: (Theme.Layout.contentInset) - 16)
-                        }
-                    }
-                }
-                PlayerClearanceSpacer()
             }
         }
+        .id(section)
         .navigationTitle(artist?.name ?? String(localized: "歌手"))
-        .task(id: "\(artistID):\(account.offlineScope ?? "unbound"):\(account.socialSession ?? "guest"):\(downloads.network.connected)") {
-            await load()
+        .task(id: requestID) { await load() }
+        .task(id: "\(requestID):\(section.rawValue)") {
+            switch section {
+            case .songs: await songs.refresh(force: false)
+            case .albums: await albums.refresh(force: false)
+            case .musicVideos: await musicVideos.refresh(force: false)
+            case .popular, .about: break
+            }
         }
         .toolbar {
             if errorMessage != nil, downloads.network.connected, artist != nil {
@@ -124,6 +107,168 @@ struct ArtistDetailView: View {
                 }
             }
         }
+    }
+
+    private var songList: some View {
+        let isPopular = section == .popular
+        let hasCurrentPage = songs.session == Self.catalogSession
+        let tracks = isPopular ? hotSongs : hasCurrentPage ? songs.items : []
+        let context: PlayContext? = artist.map {
+            isPopular ? .artist(id: artistID, name: $0.name) : .artistSongs(id: artistID, name: $0.name)
+        }
+        return TrackListScrollView(trackIDs: tracks.map(\.id), style: .compact, spacing: 10) {
+            pageHeader
+        } rows: { layout in
+            TrackListView(tracks: tracks, style: .compact, source: .artist(artistID), context: context, layout: layout)
+                .padding(.horizontal, Theme.Layout.contentInset - 10)
+        } footer: {
+            if artist != nil {
+                if isPopular {
+                    if tracks.isEmpty { catalogEmptyState(icon: "music.note", title: "暂无歌曲") }
+                } else if hasCurrentPage {
+                    if songs.hasLoaded && tracks.isEmpty && songs.error == nil {
+                        catalogEmptyState(icon: "music.note", title: "暂无歌曲")
+                    }
+                    SocialPageFooter(model: songs).padding(.horizontal, Theme.Layout.contentInset)
+                }
+            }
+            PlayerClearanceSpacer()
+        }
+    }
+
+    @ViewBuilder private var pageHeader: some View {
+        if let artist {
+            VStack(alignment: .leading, spacing: 14) {
+                regularHeader(artist).padding(.top, 16)
+                if let errorMessage {
+                    HStack {
+                        Text(errorMessage).foregroundStyle(.secondary)
+                        Button("重试") { Task { await load(force: true) } }
+                            .disabled(isRefreshing)
+                    }.font(.caption)
+                }
+                SocialTabBar(items: Section.allCases, selection: $section, title: \.title)
+                    .accessibilityLabel("歌手内容")
+            }
+            .padding(.horizontal, Theme.Layout.contentInset)
+        } else if isLoading {
+            loadingHeader
+        } else if let errorMessage {
+            ErrorStateView(message: errorMessage) { Task { await load(force: true) } }
+                .frame(minHeight: 400)
+        }
+    }
+
+    @ViewBuilder private var catalogSection: some View {
+        switch section {
+        case .albums:
+            if albums.session == Self.catalogSession { albumCatalog }
+        case .musicVideos:
+            if musicVideos.session == Self.catalogSession { musicVideoCatalog }
+        case .about:
+            VStack(alignment: .leading, spacing: 26) {
+                ArtistIntroductionView(artistID: artistID, connected: downloads.network.connected)
+                    .id(identity)
+                similarArtists
+            }
+            .padding(.horizontal, Theme.Layout.contentInset)
+        case .songs, .popular:
+            EmptyView()
+        }
+    }
+
+    private var albumCatalog: some View {
+        // Earlier builds cached the first album page without its pagination cursor.
+        let releases = albums.hasLoaded ? albums.items : cachedAlbums
+        let grouped = Dictionary(grouping: releases, by: isEPOrSingle)
+        return VStack(alignment: .leading, spacing: 18) {
+            if let fullAlbums = grouped[false] { albumGrid(fullAlbums) }
+            if let singles = grouped[true] {
+                SectionHeader(title: "EP 与单曲")
+                albumGrid(singles)
+            }
+            if albums.hasLoaded && releases.isEmpty && albums.error == nil {
+                catalogEmptyState(icon: "opticaldisc", title: "暂无专辑")
+            }
+            SocialPageFooter(model: albums)
+        }
+        .padding(.horizontal, Theme.Layout.contentInset)
+    }
+
+    private func isEPOrSingle(_ album: AlbumSummary) -> Bool {
+        guard let type = album.releaseType else { return album.size <= 1 }
+        return type == "EP" || type == "Single"
+    }
+
+    private func albumGrid(_ releases: [AlbumSummary]) -> some View {
+        let size = Theme.Layout.cardSize
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: size, maximum: size), spacing: 16)],
+                         alignment: .leading, spacing: 18) {
+            ForEach(releases, content: albumCard)
+        }
+    }
+
+    private var musicVideoCatalog: some View {
+        LazyVStack(alignment: .leading, spacing: 8) {
+            ForEach(musicVideos.items) { video in
+                Link(destination: video.webURL) {
+                    HStack(spacing: 12) {
+                        CachedAsyncImage(url: video.artworkURL)
+                            .frame(width: 112, height: 63)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(video.name).font(.system(size: 13, weight: .medium)).lineLimit(2)
+                            if let duration = video.duration, duration > 0 {
+                                Text(Formatters.duration(TimeInterval(duration) / 1000))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.interactiveRow)
+                .help("在浏览器观看 MV")
+                .accessibilityHint("在浏览器观看 MV")
+            }
+            if musicVideos.hasLoaded && musicVideos.items.isEmpty && musicVideos.error == nil {
+                catalogEmptyState(icon: "play.rectangle", title: "暂无 MV")
+            }
+            SocialPageFooter(model: musicVideos)
+        }
+        .padding(.horizontal, Theme.Layout.contentInset)
+    }
+
+    @ViewBuilder private var similarArtists: some View {
+        if !similar.isEmpty {
+            SectionHeader(title: "相似歌手")
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 16) {
+                    ForEach(similar) { sim in
+                        NavigationLink(value: Destination.artist(sim.id)) {
+                            VStack(spacing: 8) {
+                                CachedAsyncImage(url: sim.picUrl?.resizedImageURL(256))
+                                    .frame(width: 100, height: 100)
+                                    .clipShape(Circle())
+                                Text(sim.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                            }
+                            .frame(width: 100)
+                        }
+                        .buttonStyle(.interactiveCard)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+        }
+        if let similarError {
+            ErrorStateView(message: similarError) { Task { await load(force: true) } }
+        }
+    }
+
+    private func catalogEmptyState(icon: String, title: LocalizedStringKey) -> some View {
+        EmptyStateView(icon: icon, title: title).frame(minHeight: 160)
     }
 
     private func load(force: Bool = false) async {
@@ -137,8 +282,7 @@ struct ArtistDetailView: View {
         if contentIdentity != identity {
             artist = nil
             hotSongs = []
-            albums = []
-            epsAndSingles = []
+            cachedAlbums = []
             similar = []
             isFollowed = false
             isFollowing = false
@@ -147,6 +291,7 @@ struct ArtistDetailView: View {
         isLoading = artist == nil
         isRefreshing = true
         errorMessage = nil
+        similarError = nil
         defer {
             if generation == loadGeneration {
                 isLoading = false
@@ -162,9 +307,9 @@ struct ArtistDetailView: View {
                 isFollowed = cached.value.artist.followed
                 isLoading = false
             }
-            let cachedAlbums = await PageDataCache.shared.load([AlbumSummary].self, key: "artist-albums:\(artistID):60", scope: scope)
+            let previousAlbums = await PageDataCache.shared.load([AlbumSummary].self, key: "artist-albums:\(artistID):60", scope: scope)
             guard isCurrent(generation, scope: scope, session: session) else { return }
-            if let cachedAlbums { applyAlbums(cachedAlbums.value) }
+            if let previousAlbums { cachedAlbums = previousAlbums.value }
             let cachedSimilar = await PageDataCache.shared.load([ArtistSummary].self, key: "artist-similar:\(artistID)", scope: scope)
             guard isCurrent(generation, scope: scope, session: session) else { return }
             if let cachedSimilar { similar = cachedSimilar.value }
@@ -181,14 +326,6 @@ struct ArtistDetailView: View {
             isFollowed = response.artist.followed
             isLoading = false
 
-            do {
-                let result = try await NeteaseAPI.cachedArtistAlbums(id: artistID, limit: 60, force: force)
-                guard isCurrent(generation, scope: scope, session: session) else { return }
-                applyAlbums(result)
-            } catch {
-                guard isCurrent(generation, scope: scope, session: session) else { return }
-                errorMessage = error.localizedDescription
-            }
             if account.isLoggedIn, let scope {
                 do {
                     let result = try await PageDataCache.shared.fetch(
@@ -206,7 +343,7 @@ struct ArtistDetailView: View {
                     similar = result
                 } catch {
                     guard isCurrent(generation, scope: scope, session: session) else { return }
-                    errorMessage = error.localizedDescription
+                    similarError = error.localizedDescription
                 }
             }
         } catch {
@@ -220,15 +357,6 @@ struct ArtistDetailView: View {
             && account.offlineScope == scope && NeteaseClient.shared.authenticationFingerprint == session
     }
 
-    private func applyAlbums(_ items: [AlbumSummary]) {
-        albums = items.filter { $0.size > 1 }
-        epsAndSingles = items.filter { $0.size <= 1 }
-    }
-
-    // MARK: - Compact Header
-
-
-
     // MARK: - Regular Header
 
     private func regularHeader(_ artist: ArtistSummary) -> some View {
@@ -238,10 +366,6 @@ struct ArtistDetailView: View {
                 .clipShape(Circle())
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("歌手")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
                 Text(artist.name)
                     .font(.title.weight(.bold))
                     .lineLimit(2)
@@ -267,6 +391,7 @@ struct ArtistDetailView: View {
                             .background(Theme.accentGradient, in: Capsule())
                     }
                     .buttonStyle(.pressable)
+                    .disabled(hotSongs.isEmpty)
 
                     if account.isLoggedIn {
                         Button {
@@ -344,5 +469,85 @@ struct ArtistDetailView: View {
         }
         .padding(.horizontal, Theme.Layout.contentInset)
         .padding(.top, 16)
+    }
+}
+
+private struct ArtistIntroductionView: View {
+    let artistID: Int
+    let connected: Bool
+
+    @State private var introduction: NeteaseAPI.ArtistIntroduction?
+    @State private var isLoading = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if let introduction {
+                if let brief = introduction.briefDesc, !brief.isEmpty {
+                    biographyText(brief)
+                }
+                ForEach(introduction.introduction.indices, id: \.self) { index in
+                    let section = introduction.introduction[index]
+                    if !section.txt.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if !section.ti.isEmpty {
+                                Text(section.ti).font(.headline)
+                            }
+                            biographyText(section.txt)
+                        }
+                    }
+                }
+                if !isLoading && error == nil && (introduction.briefDesc?.isEmpty ?? true)
+                    && introduction.introduction.allSatisfy({ $0.txt.isEmpty }) {
+                    EmptyStateView(icon: "text.alignleft", title: "暂无简介").frame(minHeight: 160)
+                }
+            }
+            if isLoading {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+            } else if let error {
+                ErrorStateView(message: error) { Task { await load(force: true) } }
+                    .frame(minHeight: 120)
+            }
+        }
+        .task(id: connected) { await load() }
+    }
+
+    private func biographyText(_ text: String) -> some View {
+        Text(text).font(.system(size: 13)).lineSpacing(5)
+            .frame(maxWidth: 740, alignment: .leading)
+            .textSelection(.enabled)
+    }
+
+    private func load(force: Bool = false) async {
+        let scope = AccountStore.shared.offlineScope
+        let session = NeteaseClient.shared.authenticationFingerprint
+        let key = "artist-introduction:\(artistID)"
+        func isCurrent() -> Bool {
+            !Task.isCancelled && scope == AccountStore.shared.offlineScope
+                && session == NeteaseClient.shared.authenticationFingerprint
+        }
+        isLoading = true
+        error = nil
+        defer { if isCurrent() { isLoading = false } }
+        if let scope {
+            let cached = await PageDataCache.shared.load(NeteaseAPI.ArtistIntroduction.self, key: key, scope: scope)
+            guard isCurrent() else { return }
+            if let cached { introduction = cached.value }
+        }
+        guard connected else {
+            if introduction == nil { error = URLError(.notConnectedToInternet).localizedDescription }
+            return
+        }
+        do {
+            let value = try await NeteaseAPI.cachedLibraryValue(NeteaseAPI.ArtistIntroduction.self,
+                key: key, maxAge: 86_400, force: force) {
+                try await NeteaseAPI.artistIntroduction(id: artistID)
+            }
+            guard isCurrent() else { return }
+            introduction = value
+        } catch {
+            guard isCurrent() else { return }
+            self.error = error.localizedDescription
+        }
     }
 }

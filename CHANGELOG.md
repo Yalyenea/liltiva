@@ -11,6 +11,7 @@
 
 ### Added
 
+- Browse an artist’s full song catalog, releases and music videos in pages. Popular songs have their own tab, and the About tab shows the biography and similar artists.
 - Open a floating mini player from the playback bar or Dock. Pin it from the panel and reopen it on the display where you left it.
 - Choose a background song notification for every track change or only for manual skips.
 - Add the current track to a playlist from the playback bar. The dialog keeps the track selected when it opened.
@@ -30,6 +31,7 @@
 
 ### Fixed
 
+- Keep long track durations on one line in song lists.
 - Artist release messages show playable song cards or album links with artwork and artist credits.
 - Rapid skips advance in order during swipe animations, offline lookups and Personal FM requests.
 - Retry playback URL requests once per quality when a connection drops, times out, or returns a server error. Show the request failure when playback cannot start.
@@ -82,6 +84,7 @@
 
 ### 新增
 
+- 歌手页支持分页浏览全部歌曲、专辑和 MV，保留独立的热门单曲标签。「简介」标签展示歌手介绍和相似歌手。
 - 可从播放栏或 Dock 打开悬浮播放器，在小窗内切换置顶。重新打开时会回到上次所在的显示器和位置。
 - 后台切歌提示可选每次切歌或仅主动切歌。
 - 可从播放条把当前歌曲收藏到歌单。打开弹窗后切歌，收藏的仍是点击时的歌曲。
@@ -101,6 +104,7 @@
 
 ### 修复
 
+- 歌曲列表中的长曲目时长保持单行显示。
 - 歌手发行私信显示封面和歌手名，点按歌曲卡片可播放，点按专辑卡片可打开专辑页。
 - 连续切歌时依次处理每次操作，包括滑动动画、离线查找和私人漫游加载期间的输入。
 - 获取播放地址遇到断线、超时或服务器错误时，按当前音质重试一次。仍无法起播时显示请求失败原因。

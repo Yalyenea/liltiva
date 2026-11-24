@@ -141,6 +141,16 @@
 "已收藏歌单" = "Playlist saved";
 "已收藏专辑" = "Album saved";
 "热门歌曲" = "Popular Songs";
+"热门单曲" = "Popular songs";
+"全部歌曲" = "All songs";
+"%@ · 全部歌曲" = "%@ · All songs";
+"歌手内容" = "Artist content";
+"简介" = "About";
+"暂无歌曲" = "No songs";
+"暂无专辑" = "No albums";
+"暂无 MV" = "No music videos";
+"暂无简介" = "No biography";
+"在浏览器观看 MV" = "Watch music video in browser";
 "收起" = "Show Less";
 "查看更多" = "Show More";
 "EP 与单曲" = "EPs & Singles";

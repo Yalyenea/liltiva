@@ -128,7 +128,7 @@ final class DownloadManager: ObservableObject {
             return offlineTracks.map(\.track).filter { likedTrackIDs.contains($0.id) }
         case .album:
             return offlineTracks.map(\.track).filter { $0.album.id == context.id }.sorted { $0.trackNo < $1.trackNo }
-        case .artist:
+        case .artist, .artistSongs:
             return offlineTracks.map(\.track).filter { $0.artists.contains { $0.id == context.id } }
         case .cloud:
             return offlineTracks.map(\.track).filter(\.isCloud)

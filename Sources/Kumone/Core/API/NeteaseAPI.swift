@@ -678,6 +678,14 @@ enum NeteaseAPI {
         try await weapi(ArtistResponse.self, "/v1/artist/\(id)")
     }
 
+    static func artistSongPage(id: Int, cursor: Int?) async throws -> SocialPage<Track> {
+        struct Response: Decodable { let songs: [Track]; let more: Bool }
+        let offset = cursor ?? 0
+        let response = try await weapi(Response.self, "/v1/artist/songs",
+            ["id": id, "work_type": 1, "private_cloud": "true", "order": "hot", "limit": 50, "offset": offset])
+        return artistPage(response.songs, offset: offset, more: response.more)
+    }
+
     struct ArtistAlbumsResponse: Decodable {
         let hotAlbums: [AlbumSummary]
         let more: Bool?
@@ -686,6 +694,46 @@ enum NeteaseAPI {
     static func artistAlbums(id: Int, limit: Int = 100, offset: Int = 0) async throws -> ArtistAlbumsResponse {
         try await weapi(ArtistAlbumsResponse.self, "/artist/albums/\(id)",
                         ["limit": limit, "offset": offset, "total": true])
+    }
+
+    static func artistAlbumPage(id: Int, cursor: Int?) async throws -> SocialPage<AlbumSummary> {
+        let offset = cursor ?? 0
+        let response = try await artistAlbums(id: id, limit: 30, offset: offset)
+        return artistPage(response.hotAlbums, offset: offset, more: response.more == true)
+    }
+
+    struct ArtistMV: Codable, Identifiable {
+        let id: Int
+        let name: String
+        let imgurl: String?
+        let imgurl16v9: String?
+        let duration: Int?
+
+        var artworkURL: URL? { (imgurl16v9 ?? imgurl)?.resizedImageURL(320) }
+        var webURL: URL { URL(string: "https://music.163.com/#/mv?id=\(id)")! }
+    }
+
+    static func artistMVPage(id: Int, cursor: Int?) async throws -> SocialPage<ArtistMV> {
+        struct Response: Decodable { let mvs: [ArtistMV]; let hasMore: Bool }
+        let offset = cursor ?? 0
+        let response = try await weapi(Response.self, "/artist/mvs",
+            ["artistId": id, "limit": 24, "offset": offset, "total": true])
+        return artistPage(response.mvs, offset: offset, more: response.hasMore)
+    }
+
+    struct ArtistIntroduction: Codable {
+        struct Section: Codable { let ti: String; let txt: String }
+        let briefDesc: String?
+        let introduction: [Section]
+    }
+
+    static func artistIntroduction(id: Int) async throws -> ArtistIntroduction {
+        try await weapi(ArtistIntroduction.self, "/artist/introduction", ["id": id])
+    }
+
+    private static func artistPage<Item>(_ items: [Item], offset: Int, more: Bool) -> SocialPage<Item> {
+        // Advance by the server's row count before the view deduplicates overlapping pages.
+        .init(items: items, nextCursor: more && !items.isEmpty ? offset + items.count : nil)
     }
 
     static func subscribeArtist(id: Int, subscribe: Bool) async throws {

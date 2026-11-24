@@ -32,7 +32,7 @@ extension PlayContext {
         switch kind {
         case .playlist: return .playlist(id)
         case .album: return .album(id)
-        case .artist: return .artist(id)
+        case .artist, .artistSongs: return .artist(id)
         case .daily: return .daily
         case .cloud: return .cloud
         default: return .none

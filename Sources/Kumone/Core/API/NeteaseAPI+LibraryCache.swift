@@ -33,6 +33,17 @@ extension NeteaseAPI {
         }
     }
 
+    static func artistSongsCacheKey(id: Int) -> String { "artist-songs:\(id)" }
+
+    static func artistSongsForPlayback(id: Int) async throws -> [Track] {
+        if let scope = AccountStore.shared.offlineScope,
+           let cached = await PageDataCache.shared.load(SocialPageSnapshot<Track>.self,
+                                                        key: artistSongsCacheKey(id: id), scope: scope) {
+            return cached.value.items
+        }
+        return try await artistSongPage(id: id, cursor: nil).items
+    }
+
     static func cachedArtistAlbums(id: Int, limit: Int, force: Bool = false) async throws -> [AlbumSummary] {
         try await cachedLibraryValue([AlbumSummary].self, key: "artist-albums:\(id):\(limit)", maxAge: 3600, force: force) {
             try await artistAlbums(id: id, limit: limit).hotAlbums

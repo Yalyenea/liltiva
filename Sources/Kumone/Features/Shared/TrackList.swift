@@ -328,7 +328,10 @@ struct TrackRow: View {
                 Text(Formatters.duration(track.duration))
                     .font(.system(size: 13).monospacedDigit())
                     .foregroundStyle(.tertiary)
-                    .frame(width: 36, alignment: .trailing)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    // Longer recordings can have three-digit minutes.
+                    .frame(minWidth: 42, alignment: .trailing)
             }
         }
         .fixedSize(horizontal: true, vertical: false)

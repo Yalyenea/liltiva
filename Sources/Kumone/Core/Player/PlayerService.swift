@@ -33,7 +33,7 @@ enum PlaySource: Codable, Equatable {
 struct PlayContext: Codable, Hashable {
     enum Kind: String, Codable {
         /// Reloaded by id.
-        case playlist, album, artist
+        case playlist, album, artist, artistSongs
         /// Fixed per-account entry points, each reloaded from its own API.
         case daily, cloud, recents, heartbeat, fm
     }
@@ -53,6 +53,10 @@ struct PlayContext: Codable, Hashable {
 
     static func artist(id: Int, name: String) -> PlayContext {
         .init(kind: .artist, id: id, name: name)
+    }
+
+    static func artistSongs(id: Int, name: String) -> PlayContext {
+        .init(kind: .artistSongs, id: id, name: String(localized: "\(name) · 全部歌曲"))
     }
 
     static var daily: PlayContext { .init(kind: .daily, id: 0, name: String(localized: "每日推荐")) }
@@ -1953,6 +1957,8 @@ final class PlayerService: ObservableObject {
             return (try await NeteaseAPI.cachedAlbum(id: context.id).songs, .album(context.id))
         case .artist:
             return (try await NeteaseAPI.cachedArtist(id: context.id).hotSongs, .artist(context.id))
+        case .artistSongs:
+            return (try await NeteaseAPI.artistSongsForPlayback(id: context.id), .artist(context.id))
         case .daily:
             return (try await NeteaseAPI.cachedDailyRecommendSongs(), .daily)
         case .cloud:

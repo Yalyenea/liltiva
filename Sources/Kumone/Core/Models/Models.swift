@@ -178,10 +178,11 @@ struct AlbumSummary: Codable, Hashable, Identifiable {
     let publishTime: Int
     let size: Int
     let subType: String?
+    let releaseType: String?
     let alias: [String]
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, picUrl, cover, artist, artists, publishTime, size, subType, alia, alias
+        case id, name, picUrl, cover, artist, artists, publishTime, size, subType, type, alia, alias
     }
 
     private struct ArtistName: Codable {
@@ -204,6 +205,7 @@ struct AlbumSummary: Codable, Hashable, Identifiable {
         publishTime = (try? c.decode(Int.self, forKey: .publishTime)) ?? 0
         size = (try? c.decode(Int.self, forKey: .size)) ?? 0
         subType = try? c.decode(String.self, forKey: .subType)
+        releaseType = try? c.decode(String.self, forKey: .type)
         alias = (try? c.decode([String].self, forKey: .alia))
             ?? (try? c.decode([String].self, forKey: .alias)) ?? []
     }
@@ -224,6 +226,7 @@ struct AlbumSummary: Codable, Hashable, Identifiable {
         try c.encode(publishTime, forKey: .publishTime)
         try c.encode(size, forKey: .size)
         try c.encodeIfPresent(subType, forKey: .subType)
+        try c.encodeIfPresent(releaseType, forKey: .type)
         try c.encode(alias, forKey: .alias)
     }
 }
