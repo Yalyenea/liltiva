@@ -54,6 +54,37 @@ struct SocialDecodingTests {
         #expect(message.content?.resourceKind == .playlist)
     }
 
+    @Test func artistReleaseKeepsItsAlbumCardAfterCaching() throws {
+        let message = try decode(PrivateMessage.self, #"{"id":8,"fromUser":{"userId":2},"time":1800000000000,"msg":"{\"type\":23,\"msg\":\"My new release is out!\",\"generalMsg\":{\"title\":\"The Release\",\"subTitle\":\"The Artist\",\"cover\":\"https://p3.music.126.net/cover.jpg\",\"resId\":0,\"canPlay\":false,\"webUrl\":\"https://music.163.com/#/album?id=42\"}}"}"#)
+        let restored = try JSONDecoder().decode(PrivateMessage.self, from: JSONEncoder().encode(message))
+        let content = try #require(restored.content)
+        #expect(content.messageText == "My new release is out!")
+        #expect(content.conversationPreview == "The Release")
+        #expect(content.resourceKind == .album && content.resource?.id == 42)
+        #expect(content.resource?.subtitle == "The Artist")
+        #expect(content.resource?.imageURL?.host == "p3.music.126.net")
+    }
+
+    @Test(arguments: [
+        "https://music.163.com/song?id=42",
+        "https://music.163.com/#/song?id=42",
+    ])
+    func artistSongLinksResolveToPlayableTracks(_ url: String) throws {
+        let content = try #require(try SocialContent.parse(#"{"generalMsg":{"title":"The Song","webUrl":"\#(url)"}}"#))
+        #expect(content.resourceKind == .song && content.resource?.id == 42)
+    }
+
+    @Test(arguments: [
+        "https://music.163.com/store/my/coupon?nearExpireFirst=1",
+        "https://example.com/song?id=42",
+        "https://music.163.com/#/album?id=0",
+    ])
+    func unrelatedOrInvalidMessageLinksKeepTheirText(_ url: String) throws {
+        let content = try #require(try SocialContent.parse(#"{"msg":"Update","generalMsg":{"title":"Details","webUrl":"\#(url)"}}"#))
+        #expect(content.resource == nil && content.resourceKind == nil)
+        #expect(content.conversationPreview == "Update")
+    }
+
     @Test func noticesRenderTheirActualContentAndQuotedComment() throws {
         let comment = try decode(NoticeNotification.self, #"{"id":1,"time":1800000000000,"notice":"{\"type\":6,\"user\":{\"userId\":2},\"comment\":{\"content\":\"My original comment\"}}"}"#)
         let item = try comment.notification()

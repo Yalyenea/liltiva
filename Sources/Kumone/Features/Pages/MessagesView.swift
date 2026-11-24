@@ -133,7 +133,7 @@ private struct PrivateConversationsView: View {
                                         SocialTime(milliseconds: conversation.time)
                                     }
                                     HStack(alignment: .top) {
-                                        Text(conversation.content?.text ?? String(localized: "分享了内容"))
+                                        Text(conversation.content?.conversationPreview ?? String(localized: "分享了内容"))
                                             .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
                                         Spacer(minLength: 8)
                                         if conversation.unread > 0 { UnreadCountBadge(count: conversation.unread) }
@@ -241,11 +241,12 @@ struct ConversationView: View {
                                         else { SocialAvatar(user: message.fromUser, size: 30) }
                                         VStack(alignment: .leading, spacing: 8) {
                                             SocialTime(milliseconds: message.time)
-                                            let text = message.content?.text ?? String(localized: "分享了内容")
-                                            if !text.isEmpty {
+                                            if let text = message.content?.messageText, !text.isEmpty {
                                                 Text(text).font(.system(size: 13)).lineSpacing(3).textSelection(.enabled)
                                             } else if message.content?.resource == nil {
-                                                Text("暂不支持此消息类型").font(.system(size: 12)).foregroundStyle(.secondary)
+                                                let label: LocalizedStringKey = message.content == nil
+                                                    ? "分享了内容" : "暂不支持此消息类型"
+                                                Text(label).font(.system(size: 12)).foregroundStyle(.secondary)
                                             }
                                             if let content = message.content, let resource = content.resource, let kind = content.resourceKind {
                                                 SocialResourceLink(resource: resource, kind: kind)

@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- Artist release messages show playable song cards or album links with artwork and artist credits.
 - Rapid skips advance in order during swipe animations, offline lookups and Personal FM requests.
 - Retry playback URL requests once per quality when a connection drops, times out, or returns a server error. Show the request failure when playback cannot start.
 - Accept FLAC downloads labeled as MPEG by the CDN, keep checksum and decoding verification, and show more specific download errors.
@@ -100,6 +101,7 @@
 
 ### 修复
 
+- 歌手发行私信显示封面和歌手名，点按歌曲卡片可播放，点按专辑卡片可打开专辑页。
 - 连续切歌时依次处理每次操作，包括滑动动画、离线查找和私人漫游加载期间的输入。
 - 获取播放地址遇到断线、超时或服务器错误时，按当前音质重试一次。仍无法起播时显示请求失败原因。
 - 接受被 CDN 标成 MPEG 的 FLAC 下载，保留校验和与解码验证，并细化下载失败提示。

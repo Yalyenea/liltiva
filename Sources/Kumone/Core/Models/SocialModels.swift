@@ -28,8 +28,36 @@ struct SocialContent: Codable {
     let song: SocialResource?
     let playlist: SocialResource?
     let album: SocialResource?
+    let generalMsg: GeneralMessage?
     let event: ForwardedEvent?
     let user: UserProfile?
+
+    struct GeneralMessage: Codable {
+        let title: String?
+        let subTitle: String?
+        let cover: String?
+        let webUrl: String?
+
+        var music: (resource: SocialResource, kind: SocialResource.Kind)? {
+            // Artist announcements can leave resId unset and carry the actual target in the web link.
+            guard let webUrl, let url = URLComponents(string: webUrl),
+                  url.scheme == "https" || url.scheme == "http", url.host == "music.163.com" else { return nil }
+            let target: URLComponents
+            if (url.path == "/" || url.path.isEmpty), let fragment = url.fragment {
+                guard fragment.hasPrefix("/"), let route = URLComponents(string: fragment),
+                      route.host == nil else { return nil }
+                target = route
+            } else {
+                target = url
+            }
+            guard target.path.hasPrefix("/"),
+                  let kind = SocialResource.Kind(rawValue: String(target.path.dropFirst())),
+                  let rawID = target.queryItems?.first(where: { $0.name == "id" })?.value,
+                  let id = Int(rawID), id > 0 else { return nil }
+            return (.init(id: id, name: title, subtitle: subTitle, picUrl: cover,
+                          coverImgUrl: nil, imgUrl: nil, resourceType: nil), kind)
+        }
+    }
 
     struct ForwardedEvent: Codable {
         let user: UserProfile?
@@ -41,13 +69,15 @@ struct SocialContent: Codable {
         return try JSONDecoder().decode(Self.self, from: Data(json.utf8))
     }
 
-    var text: String { msg ?? content ?? title ?? String(localized: "暂不支持此消息类型") }
-    var resource: SocialResource? { song ?? playlist ?? album }
+    var messageText: String? { msg ?? content ?? title }
+    var text: String { messageText ?? String(localized: "暂不支持此消息类型") }
+    var conversationPreview: String { generalMsg?.music?.resource.name ?? text }
+    var resource: SocialResource? { song ?? playlist ?? album ?? generalMsg?.music?.resource }
     var resourceKind: SocialResource.Kind? {
         if song != nil { return .song }
         if playlist != nil { return .playlist }
         if album != nil { return .album }
-        return nil
+        return generalMsg?.music?.kind
     }
 }
 
@@ -55,6 +85,7 @@ struct SocialResource: Codable {
     enum Kind: String, Codable { case song, playlist, album }
     let id: Int
     let name: String?
+    let subtitle: String?
     let picUrl: String?
     let coverImgUrl: String?
     let imgUrl: String?

@@ -123,7 +123,12 @@ struct SocialResourceLink: View {
             .frame(width: 38, height: 38)
             .clipShape(RoundedRectangle(cornerRadius: 5))
             .playlistCoverSource()
-            Text(title).lineLimit(2)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).lineLimit(2)
+                if let subtitle = resource.subtitle, !subtitle.isEmpty {
+                    Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
             Spacer(minLength: 0)
             if isLoading { ProgressView().controlSize(.small) }
             else { Image(systemName: kind == .song ? "play.fill" : "chevron.right").foregroundStyle(.secondary) }
