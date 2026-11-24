@@ -35,6 +35,8 @@ final class NeteaseClient: @unchecked Sendable {
     private static let log = Logger(subsystem: "im.missuo.kumone", category: "api")
     private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+    private static let desktopUserAgent = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
+    private static let desktopDeviceLock = NSLock()
 
     private let session: URLSession
     private let cookieLock = NSLock()
@@ -45,6 +47,7 @@ final class NeteaseClient: @unchecked Sendable {
     private var sessionBinding: String?
     private var authEpoch: UInt64 = 0
     private let cookieFileURL: URL?
+    private let desktopDeviceID: Result<String, Error>
 
     init(cookieDirectory: URL? = nil, configuration: URLSessionConfiguration? = nil, persistsCookies: Bool = true) {
         let config = configuration ?? URLSessionConfiguration.default
@@ -53,9 +56,9 @@ final class NeteaseClient: @unchecked Sendable {
         config.timeoutIntervalForRequest = 15
         session = URLSession(configuration: config)
 
-        guard persistsCookies else { cookieFileURL = nil; return }
-
-        let support = cookieDirectory ?? KumonePaths.applicationSupport
+        let directory = persistsCookies ? (cookieDirectory ?? KumonePaths.applicationSupport) : nil
+        desktopDeviceID = Result { try Self.loadDeviceID(in: directory) }
+        guard let support = directory else { cookieFileURL = nil; return }
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         let url = support.appendingPathComponent("cookies.json")
         cookieFileURL = url
@@ -65,6 +68,25 @@ final class NeteaseClient: @unchecked Sendable {
             let savedBinding = cookies.removeValue(forKey: Self.bindingKey)
             sessionBinding = cookies["MUSIC_U"].map { savedBinding ?? Self.fingerprint($0) }
         }
+    }
+
+    private static func loadDeviceID(in directory: URL?) throws -> String {
+        // A device belongs to the installation and survives sign-out and token renewal.
+        desktopDeviceLock.lock(); defer { desktopDeviceLock.unlock() }
+        let url = directory?.appendingPathComponent("device-id")
+        if let url, FileManager.default.fileExists(atPath: url.path),
+           let stored = String(data: try Data(contentsOf: url), encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+           stored.count == 52, stored.allSatisfy(\.isHexDigit) {
+            return stored
+        }
+        let hex = Array("0123456789ABCDEF")
+        let id = String((0..<52).map { _ in hex.randomElement()! })
+        if let url {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(id.utf8).write(to: url, options: .atomic)
+        }
+        return id
     }
 
     // MARK: - Cookies
@@ -230,10 +252,13 @@ final class NeteaseClient: @unchecked Sendable {
     /// POST to `https://interface.music.163.com/eapi<path>` with eapi encryption.
     /// The digest is computed over the corresponding `/api<path>` path.
     func eapi(_ path: String, _ payload: [String: Any] = [:],
-              cookieOverrides: [String: String] = [:]) async throws -> Data {
+              cookieOverrides: [String: String] = [:], desktop: Bool = false,
+              expectedAuthentication: String? = nil) async throws -> Data {
         let (authentication, cookies) = requestCredentials()
+        if let expectedAuthentication, authentication.binding != expectedAuthentication { throw CancellationError() }
         let apiPath = "/api" + path
         var body = payload
+        let now = Date().timeIntervalSince1970
         var header: [String: String] = [
             "os": "pc",
             "appver": "3.1.17",
@@ -242,13 +267,30 @@ final class NeteaseClient: @unchecked Sendable {
             "requestId": String(Int.random(in: 20_000_000...30_000_000)),
             "clientSign": "",
             "versioncode": "140",
-            "buildver": String(Int(Date().timeIntervalSince1970)),
+            "buildver": String(Int(now)),
             "resolution": "1920x1080",
             "channel": "",
         ]
         if let musicU = cookies["MUSIC_U"] { header["MUSIC_U"] = musicU }
         if let csrf = cookies["__csrf"] { header["__csrf"] = csrf }
         header.merge(cookieOverrides) { _, override in override }
+        var outgoingCookies = cookieOverrides
+        if desktop {
+            // The desktop contract carries the same client identity in the encrypted
+            // headers and cookies. NetEase rejected the like with the generic EAPI headers.
+            let deviceID = try desktopDeviceID.get()
+            header["deviceId"] = deviceID
+            header["appver"] = "3.1.17.204416"
+            header["osver"] = "Microsoft-Windows-10-Professional-build-19045-64bit"
+            header["channel"] = "netease"
+            header["mobilename"] = ""
+            header["clientSign"] = nil
+            header["requestId"] = String(format: "%lld_%04d", Int64(now * 1000), Int(now * 1_000_000) % 1000)
+            header["__csrf"] = cookies["__csrf"] ?? ""
+            header["NMTID"] = cookies["NMTID"]
+            body["e_r"] = false
+            outgoingCookies.merge(header) { _, value in value }
+        }
         body["header"] = header
         let json = try JSONSerialization.data(withJSONObject: body)
         let form = NeteaseCrypto.eapi(apiPath: apiPath, payload: json)
@@ -256,10 +298,10 @@ final class NeteaseClient: @unchecked Sendable {
         let url = URL(string: "https://interface.music.163.com/eapi\(path)")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(desktop ? Self.desktopUserAgent : Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue(cookieHeader(extra: ["os": "pc", "appver": "3.1.17"], overrides: cookieOverrides, snapshot: cookies),
+        request.setValue(cookieHeader(extra: ["os": "pc", "appver": "3.1.17"], overrides: outgoingCookies, snapshot: cookies),
                          forHTTPHeaderField: "Cookie")
         request.httpBody = Self.encodeForm(form)
         return try await perform(request, authentication: authentication)

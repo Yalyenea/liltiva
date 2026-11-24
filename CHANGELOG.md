@@ -31,6 +31,7 @@
 
 ### Fixed
 
+- Use the desktop API and a persistent device ID for song likes to prevent erroneous environment rejections.
 - Keep long track durations on one line in song lists.
 - Artist release messages show playable song cards or album links with artwork and artist credits.
 - Rapid skips advance in order during swipe animations, offline lookups and Personal FM requests.
@@ -104,6 +105,7 @@
 
 ### 修复
 
+- 歌曲红心改用桌面接口和持久设备标识，修复部分歌曲提示「当前环境异常」的问题。
 - 歌曲列表中的长曲目时长保持单行显示。
 - 歌手发行私信显示封面和歌手名，点按歌曲卡片可播放，点按专辑卡片可打开专辑页。
 - 连续切歌时依次处理每次操作，包括滑动动画、离线查找和私人漫游加载期间的输入。

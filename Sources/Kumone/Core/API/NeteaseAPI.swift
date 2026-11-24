@@ -1,8 +1,10 @@
 import Foundation
+import os.log
 
 /// Typed NetEase Cloud Music API surface, mapped to real weapi/eapi endpoints.
 enum NeteaseAPI {
     private static var client: NeteaseClient { .shared }
+    private static let likeLog = Logger(subsystem: "im.missuo.kumone", category: "song-like")
 
     private static func weapi<T: Decodable>(
         _ type: T.Type, _ path: String, _ payload: [String: Any] = [:]
@@ -127,11 +129,15 @@ enum NeteaseAPI {
         try await weapi(LikelistResponse.self, "/song/like/get", ["uid": uid]).ids
     }
 
-    static func likeTrack(id: Int, like: Bool) async throws {
-        let resp = try await weapi(CodeOnly.self, "/radio/like?alg=itembased&trackId=\(id)&time=3",
-                                   ["trackId": id, "like": like])
-        guard resp.code == 200 else {
-            throw NeteaseAPIError.business(code: resp.code, message: String(localized: "操作失败，专辑下架或版权锁定"))
+    static func likeTrack(id: Int, like: Bool, session: String, using client: NeteaseClient = .shared) async throws {
+        let data = try await client.eapi("/radio/like",
+                                         ["alg": "itembased", "trackId": String(id), "like": like ? "true" : "false", "time": "3"],
+                                         desktop: true, expectedAuthentication: session)
+        do {
+            _ = try client.decoded(CodeOnly.self, from: data)
+        } catch NeteaseAPIError.business(let code, let message) {
+            likeLog.error("Song like request rejected: track \(id, privacy: .public), like \(like, privacy: .public), code \(code, privacy: .public)")
+            throw NeteaseAPIError.business(code: code, message: message)
         }
     }
 

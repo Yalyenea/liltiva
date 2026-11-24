@@ -281,22 +281,21 @@ final class AccountStore: ObservableObject {
     }
 
     func toggleLike(trackID: Int) async {
-        guard isLoggedIn else {
+        guard let session = socialSession else {
             ToastCenter.shared.show(String(localized: "登录后即可收藏歌曲"))
             return
         }
         let like = !likedTrackIDs.contains(trackID)
-        let scope = offlineScope
         // Optimistic update
         if like { likedTrackIDs.insert(trackID) } else { likedTrackIDs.remove(trackID) }
         do {
-            try await NeteaseAPI.likeTrack(id: trackID, like: like)
+            try await NeteaseAPI.likeTrack(id: trackID, like: like, session: session)
         } catch {
-            guard scope == offlineScope else { return }
+            guard session == socialSession else { return }
             if like { likedTrackIDs.remove(trackID) } else { likedTrackIDs.insert(trackID) }
             ToastCenter.shared.show(error.localizedDescription)
         }
-        guard scope == offlineScope else { return }
+        guard session == socialSession else { return }
         saveSnapshot()
         NowPlayingManager.shared.refreshLikeState()
     }

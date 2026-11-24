@@ -19,11 +19,13 @@ private final class DeferredAPIProtocol: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() { Self.state.set(self) }
     override func stopLoading() {}
-    func finish(token: String? = "old-session-returned-late", code: Int = 200) {
+    func finish(token: String? = "old-session-returned-late", code: Int = 200, message: String? = nil) {
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
             headerFields: token.map { ["Set-Cookie": "MUSIC_U=\($0); Path=/; Secure"] })!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data("{\"code\":\(code)}".utf8))
+        var payload: [String: Any] = ["code": code]
+        if let message { payload["message"] = message }
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: payload))
         client?.urlProtocolDidFinishLoading(self)
         Self.state.remove(self)
     }
@@ -31,6 +33,53 @@ private final class DeferredAPIProtocol: URLProtocol, @unchecked Sendable {
 
 @Suite("Account response isolation", .serialized)
 struct AccountIsolationTests {
+    @Test(arguments: [200, 524])
+    func songLikeUsesThePersistentDesktopDeviceAndPreservesServiceRejection(code: Int) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("liltiva-like-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DeferredAPIProtocol.self]
+        let first = NeteaseClient(cookieDirectory: root, configuration: configuration)
+        first.setCookies(["MUSIC_U": "synthetic-session", "deviceId": "stale-device", "appver": "stale-version"])
+        let deviceID = try String(contentsOf: root.appendingPathComponent("device-id"), encoding: .utf8)
+        #expect(deviceID.count == 52 && deviceID.allSatisfy(\.isHexDigit))
+
+        let reopened = NeteaseClient(cookieDirectory: root, configuration: configuration)
+        let session = try #require(reopened.authenticationFingerprint)
+        let request = Task { try await NeteaseAPI.likeTrack(id: 42, like: true, session: session, using: reopened) }
+        let path = "/eapi/radio/like"
+        for _ in 0..<200 where DeferredAPIProtocol.state.get(path) == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let pending = try #require(DeferredAPIProtocol.state.get(path))
+        #expect(pending.request.url?.query == nil)
+        let cookies = try #require(pending.request.value(forHTTPHeaderField: "Cookie"))
+        #expect(cookies.contains("deviceId=\(deviceID)"))
+        #expect(cookies.contains("appver=3.1.17.204416"))
+        #expect(!cookies.contains("stale-device") && !cookies.contains("stale-version"))
+        let message = "Request rejected by service"
+        pending.finish(token: nil, code: code, message: code == 200 ? nil : message)
+        do {
+            try await request.value
+            #expect(code == 200)
+        } catch NeteaseAPIError.business(let actualCode, let actualMessage) {
+            #expect(code == 524 && actualCode == code && actualMessage == message)
+        }
+    }
+
+    @Test func aSongLikeForAReplacedSessionIsNotSent() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DeferredAPIProtocol.self]
+        let apiClient = NeteaseClient(configuration: configuration, persistsCookies: false)
+        apiClient.setCookies(["MUSIC_U": "synthetic-old"])
+        let oldSession = try #require(apiClient.authenticationFingerprint)
+        apiClient.setCookies(["MUSIC_U": "synthetic-new"])
+        await #expect(throws: CancellationError.self) {
+            try await NeteaseAPI.likeTrack(id: 42, like: true, session: oldSession, using: apiClient)
+        }
+        #expect(DeferredAPIProtocol.state.get("/eapi/radio/like") == nil)
+    }
+
     @Test(arguments: [200, 301, 500])
     func serverLogoutUsesAnIsolatedSessionAndSurfacesFailures(code: Int) async throws {
         let configuration = URLSessionConfiguration.ephemeral
