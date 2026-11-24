@@ -167,7 +167,12 @@ struct NativeAudioPlaybackTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(abs(engine.position - 2) < 0.05)
         engine.resume()
-        try await Task.sleep(for: .milliseconds(300))
+        // AVPlayer resumes asynchronously after a seek. Wait for rendered
+        // progress so the assertion does not depend on audio output latency.
+        let resumeDeadline = ContinuousClock.now + .seconds(3)
+        while engine.position <= 2.1 && ContinuousClock.now < resumeDeadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
         #expect(engine.position > 2.1)
         engine.seek(to: 3.8)
         for _ in 0..<60 where !finished { try await Task.sleep(for: .milliseconds(50)) }
