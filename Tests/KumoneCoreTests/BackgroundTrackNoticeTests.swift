@@ -11,14 +11,16 @@ import Testing
     }
 
     @Test(arguments: [false, true])
-    func selectionOriginIsPreservedThroughForegroundAndModeFiltering(userInitiated: Bool) throws {
+    func selectionOriginIsPreservedThroughVisibilityAndModeFiltering(userInitiated: Bool) throws {
         let track = try JSONDecoder().decode(Track.self, from: Data(#"{"id":8}"#.utf8))
         let change = try #require(PlaybackTrackChange(previousID: 7, track: track, userInitiated: userInitiated))
         for mode in BackgroundTrackNotice.allCases {
-            #expect(!mode.shouldPresent(change, applicationIsActive: true))
+            #expect(!mode.shouldPresent(change, applicationIsActive: true, floatingPlayerIsPresented: false))
+            #expect(!mode.shouldPresent(change, applicationIsActive: false, floatingPlayerIsPresented: true))
         }
-        #expect(!BackgroundTrackNotice.off.shouldPresent(change, applicationIsActive: false))
-        #expect(BackgroundTrackNotice.everyChange.shouldPresent(change, applicationIsActive: false))
-        #expect(BackgroundTrackNotice.manualOnly.shouldPresent(change, applicationIsActive: false) == userInitiated)
+        #expect(!BackgroundTrackNotice.off.shouldPresent(change, applicationIsActive: false, floatingPlayerIsPresented: false))
+        #expect(BackgroundTrackNotice.everyChange.shouldPresent(change, applicationIsActive: false, floatingPlayerIsPresented: false))
+        #expect(BackgroundTrackNotice.manualOnly.shouldPresent(change, applicationIsActive: false,
+                                                              floatingPlayerIsPresented: false) == userInitiated)
     }
 }

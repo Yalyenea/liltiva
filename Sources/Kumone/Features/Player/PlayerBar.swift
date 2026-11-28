@@ -571,6 +571,9 @@ struct LikeButton: View {
 // MARK: - Scrubber
 
 struct ScrubberLane: View {
+    var showsTrack = true
+    var onScrub: ((TimeInterval?) -> Void)? = nil
+
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var clock = PlayerService.shared.clock
     @Environment(\.colorScheme) private var colorScheme
@@ -580,6 +583,9 @@ struct ScrubberLane: View {
     @State private var dragProgress: Double = 0
 
     private var isHovering: Bool { hoverFraction != nil }
+    private var trackHeight: CGFloat {
+        isHovering || isDragging ? 4 : 3
+    }
 
     private var fraction: Double {
         guard player.duration > 0 else { return 0 }
@@ -604,50 +610,18 @@ struct ScrubberLane: View {
         .onDisappear {
             hoverFraction = nil
             // Releasing the view mid-drag must also release the audio clock.
-            if isDragging {
-                isDragging = false
-                player.isScrubbing = false
-            }
+            if isDragging { endScrub() }
         }
     }
 
     private var track: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            let previewFraction = isDragging ? fraction : (hoverFraction ?? fraction)
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.18) : .black.opacity(0.15))
-                    .frame(height: isHovering || isDragging ? 4 : 3)
-                Capsule()
-                    .fill(Theme.accent)
-                    .frame(width: width * fraction, height: isHovering || isDragging ? 4 : 3)
-                Circle()
-                    .fill(.white)
-                    .frame(width: thumbDiameter, height: thumbDiameter)
-                    .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
-                    .offset(x: max(0, min(width - thumbDiameter, width * fraction - thumbDiameter / 2)))
-                    .opacity(isHovering || isDragging ? 1 : 0)
-            }
-            .frame(maxHeight: .infinity)
-            .overlay(alignment: .topLeading) {
-                if (isHovering || isDragging), player.duration > 0 {
-                    Text("\(Formatters.duration(previewFraction * player.duration)) / \(Formatters.duration(player.duration))")
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(.primary)
-                        .fixedSize()
-                        .padding(.horizontal, 8)
-                        .frame(height: 26)
-                        .panelSurface(in: RoundedRectangle(cornerRadius: Theme.Radius.small))
-                        .visualEffect { content, layout in
-                            let previewWidth = layout.size.width
-                            // Keep the fitted label centred on the pointer and inside the lane.
-                            return content.offset(
-                                x: max(4, min(width - previewWidth - 4, width * previewFraction - previewWidth / 2)),
-                                y: -30
-                            )
-                        }
-                        .allowsHitTesting(false)
+            Group {
+                if showsTrack {
+                    bar(width: width)
+                } else {
+                    Color.clear
                 }
             }
             .contentShape(Rectangle())
@@ -658,15 +632,16 @@ struct ScrubberLane: View {
                         isDragging = true
                         player.isScrubbing = true
                         dragProgress = min(max(value.location.x / width, 0), 1) * player.duration
+                        onScrub?(dragProgress)
                     }
                     .onEnded { _ in
                         guard isDragging else { return }
                         player.seek(to: dragProgress)
-                        isDragging = false
-                        player.isScrubbing = false
+                        endScrub()
                     }
             )
             .onContinuousHover { phase in
+                guard showsTrack else { return }
                 switch phase {
                 case .active(let location):
                     guard width > 0 else { return }
@@ -678,9 +653,54 @@ struct ScrubberLane: View {
                 }
             }
         }
-        .frame(height: 14)
+        .frame(height: showsTrack ? 14 : 8)
         .animation(AppAnimation.quick, value: isHovering)
         .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isDragging)
+    }
+
+    private func bar(width: CGFloat) -> some View {
+        let previewFraction = isDragging ? fraction : (hoverFraction ?? fraction)
+        return ZStack(alignment: .leading) {
+            Capsule()
+                .fill(colorScheme == .dark ? Color.white.opacity(0.18) : .black.opacity(0.15))
+                .frame(height: trackHeight)
+            Capsule()
+                .fill(Theme.accent)
+                .frame(width: width * fraction, height: trackHeight)
+            Circle()
+                .fill(.white)
+                .frame(width: thumbDiameter, height: thumbDiameter)
+                .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
+                .offset(x: max(0, min(width - thumbDiameter, width * fraction - thumbDiameter / 2)))
+                .opacity(isHovering || isDragging ? 1 : 0)
+        }
+        .frame(maxHeight: .infinity)
+        .overlay(alignment: .topLeading) {
+            if (isHovering || isDragging), player.duration > 0 {
+                Text("\(Formatters.duration(previewFraction * player.duration)) / \(Formatters.duration(player.duration))")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
+                    .panelSurface(in: RoundedRectangle(cornerRadius: Theme.Radius.small))
+                    .visualEffect { content, layout in
+                        let previewWidth = layout.size.width
+                        // Keep the fitted label centred on the pointer and inside the lane.
+                        return content.offset(
+                            x: max(4, min(width - previewWidth - 4, width * previewFraction - previewWidth / 2)),
+                            y: -30
+                        )
+                    }
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func endScrub() {
+        isDragging = false
+        player.isScrubbing = false
+        onScrub?(nil)
     }
 
     private var thumbDiameter: CGFloat {

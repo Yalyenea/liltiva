@@ -1041,17 +1041,20 @@ final class PlayerService: ObservableObject {
     private func handleItemEnded() {
         scrobbleIfNeeded(completed: true)
 
-        if sleepTimer.consumeEndOfCurrentTrack() {
+        let stopAtTrackEnd = sleepTimer.consumeEndOfCurrentTrack()
+        guard isPlaying || stopAtTrackEnd else { return }
+
+        // The periodic clock can miss the final fraction of a second when the queue stops.
+        progress = duration
+        updateLyricsCursor(at: duration)
+
+        if stopAtTrackEnd {
             // Natural end leaves the engine drained. The next Play press
             // takes the ordinary end-of-track advance path.
-            progress = duration
-            updateLyricsCursor(at: duration)
             isPlaying = false
             NowPlayingManager.shared.updateElapsed(progress, rate: 0)
             return
         }
-
-        guard isPlaying else { return }
 
         if repeatMode == .one, !isFMMode {
             scrobbled = false

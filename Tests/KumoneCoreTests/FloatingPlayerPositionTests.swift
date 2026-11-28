@@ -25,4 +25,14 @@ import Testing
         let remaining = CGRect(x: 0, y: 48, width: 800, height: 600)
         #expect(position.origin(in: remaining, size: panel) == CGPoint(x: 428, y: 586))
     }
+
+    @Test func resizingEitherEdgeKeepsTheOppositeEdgeAndHeightFixed() {
+        let bounds = CGRect(x: -800, y: 32, width: 800, height: 800)
+        let original = CGRect(origin: CGPoint(x: -680, y: 60), size: panel)
+        let widened = FloatingPlayerResizeEdge.left.resizedFrame(original, by: -200, minimumWidth: 320, in: bounds)
+        #expect(widened == CGRect(x: -800, y: 60, width: 492, height: 62))
+
+        let narrowed = FloatingPlayerResizeEdge.right.resizedFrame(original, by: -200, minimumWidth: 320, in: bounds)
+        #expect(narrowed == CGRect(x: -680, y: 60, width: 320, height: 62))
+    }
 }

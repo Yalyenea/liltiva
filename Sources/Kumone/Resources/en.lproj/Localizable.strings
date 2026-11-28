@@ -765,6 +765,8 @@
 "每次切歌" = "Every Track Change";
 "仅主动切歌" = "When I Change Tracks";
 "悬浮播放器" = "Mini Player";
+"大小" = "Size";
+"透明度" = "Transparency";
 "关闭悬浮播放器" = "Close Mini Player";
 "置顶悬浮播放器" = "Keep Mini Player on Top";
 "取消置顶悬浮播放器" = "Unpin Mini Player";

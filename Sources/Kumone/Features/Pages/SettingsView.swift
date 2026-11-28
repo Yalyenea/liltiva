@@ -170,6 +170,13 @@ struct SettingsView: View {
                                    options: NowPlayingMode.allCases.map { .init(value: $0, title: $0.displayName) })
                 }
 
+                SettingsSection("悬浮播放器") {
+                    SettingsPicker("大小", selection: $settings.floatingPlayerSize,
+                                   options: FloatingPlayerSize.allCases.map { .init(value: $0, title: $0.displayName) })
+                    SettingsPicker("透明度", selection: $settings.floatingPlayerTransparency,
+                                   options: FloatingPlayerTransparency.allCases.map { .init(value: $0, title: $0.displayName) })
+                }
+
                 SettingsSection("背景") {
                     Toggle("主界面环境色", isOn: $settings.showMainWindowAmbientBackground)
                     if settings.showMainWindowAmbientBackground {

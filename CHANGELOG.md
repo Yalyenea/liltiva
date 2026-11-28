@@ -12,8 +12,9 @@
 ### Added
 
 - Browse an artist’s full song catalog, releases and music videos in pages. Popular songs have their own tab, and the About tab shows the biography and similar artists.
-- Open a floating mini player from the playback bar or Dock. Pin it from the panel and reopen it on the display where you left it.
-- Choose a background song notification for every track change or only for manual skips.
+- Open the floating mini player from the playback bar or Dock and pin it from the panel. Drag either side to change its width, or change its scale and transparency from the context menu or Appearance settings. The panel remembers its display, position and width.
+- The mini player shows the current lyric and traces playback progress around its border. Drag along the bottom edge to seek, hover over the cover to reveal the Like button, or double-click the song title to open the main window. Playback controls appear on hover and stay visible when there is no lyric to display.
+- Choose a background song notification for every track change or only for manual skips. The notification is hidden while the mini player is open.
 - Add the current track to a playlist from the playback bar. The dialog keeps the track selected when it opened.
 - Search Cloud by song, artist, album or uploaded filename. Playing a result starts from that song in the full cloud queue.
 - Mark all messages as read from the message center. Process categories and unread conversations concurrently, then refresh counts from the service.
@@ -86,8 +87,9 @@
 ### 新增
 
 - 歌手页支持分页浏览全部歌曲、专辑和 MV，保留独立的热门单曲标签。「简介」标签展示歌手介绍和相似歌手。
-- 可从播放栏或 Dock 打开悬浮播放器，在小窗内切换置顶。重新打开时会回到上次所在的显示器和位置。
-- 后台切歌提示可选每次切歌或仅主动切歌。
+- 可从播放栏或 Dock 打开悬浮播放器，在小窗内切换置顶。拖动左右边缘可调整宽度，右键菜单和外观设置可调整缩放比例及透明度。重新打开时会恢复上次的显示器、位置和宽度。
+- 悬浮播放器显示当前歌词，沿窗口边框绘制播放进度。拖动底边可跳转进度，悬停封面可点击喜欢，双击歌名可打开主窗口。播放控件在悬停时显示，没有可显示的歌词时常驻。
+- 后台切歌提示可选每次切歌或仅主动切歌。悬浮播放器开启时，切歌提示会自动隐藏。
 - 可从播放条把当前歌曲收藏到歌单。打开弹窗后切歌，收藏的仍是点击时的歌曲。
 - 云盘可按歌名、歌手、专辑或上传文件名搜索。从搜索结果开播时保留完整云盘队列。
 - 消息中心新增「全部标为已读」。各分类和未读私信并行处理，完成后从服务端刷新未读数。

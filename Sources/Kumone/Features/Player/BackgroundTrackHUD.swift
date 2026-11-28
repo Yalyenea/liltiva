@@ -2,8 +2,9 @@ import AppKit
 import SwiftUI
 
 extension BackgroundTrackNotice {
-    func shouldPresent(_ change: PlaybackTrackChange, applicationIsActive: Bool) -> Bool {
-        !applicationIsActive && allows(userInitiated: change.userInitiated)
+    func shouldPresent(_ change: PlaybackTrackChange, applicationIsActive: Bool,
+                       floatingPlayerIsPresented: Bool) -> Bool {
+        !applicationIsActive && !floatingPlayerIsPresented && allows(userInitiated: change.userInitiated)
     }
 }
 

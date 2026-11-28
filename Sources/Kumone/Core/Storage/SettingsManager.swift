@@ -92,6 +92,21 @@ public enum NowPlayingMode: String, CaseIterable, Identifiable {
     }
 }
 
+enum FloatingPlayerSize: Int, CaseIterable {
+    case small = 80, medium = 90, standard = 100
+
+    var scale: CGFloat { CGFloat(rawValue) / 100 }
+    var displayName: String { Double(scale).formatted(.percent) }
+}
+
+enum FloatingPlayerTransparency: Int, CaseIterable {
+    case none = 0, ten = 10, twenty = 20, thirty = 30, forty = 40, fifty = 50
+
+    private var fraction: Double { Double(rawValue) / 100 }
+    var opacity: Double { 1 - fraction }
+    var displayName: String { fraction.formatted(.percent) }
+}
+
 @MainActor
 final class SettingsManager: ObservableObject {
     static let shared = SettingsManager()
@@ -111,6 +126,8 @@ final class SettingsManager: ObservableObject {
         static let nowPlayingMode = "settings.nowPlayingMode"
         static let transparentPlayback = "settings.transparentPlayback"
         static let playbackTransparency = "settings.playbackTransparency"
+        static let floatingPlayerSize = "settings.floatingPlayerSize"
+        static let floatingPlayerTransparency = "settings.floatingPlayerTransparency"
         static let pinnedNavigationPages = "settings.pinnedNavigationPages"
         static let visibleNavigationPages = "settings.visibleNavigationPages"
         static let showTranslation = "settings.showLyricsTranslation"
@@ -210,6 +227,14 @@ final class SettingsManager: ObservableObject {
 
     @Published var playbackTransparency: Double {
         didSet { UserDefaults.standard.set(playbackTransparency, forKey: Keys.playbackTransparency) }
+    }
+
+    @Published var floatingPlayerSize: FloatingPlayerSize {
+        didSet { UserDefaults.standard.set(floatingPlayerSize.rawValue, forKey: Keys.floatingPlayerSize) }
+    }
+
+    @Published var floatingPlayerTransparency: FloatingPlayerTransparency {
+        didSet { UserDefaults.standard.set(floatingPlayerTransparency.rawValue, forKey: Keys.floatingPlayerTransparency) }
     }
 
     @Published var pinnedNavigationPages: [RootPage] {
@@ -318,6 +343,10 @@ final class SettingsManager: ObservableObject {
             ?? Self.defaultPlaybackTransparency
         playbackTransparency = min(max(storedPlaybackTransparency, Self.playbackTransparencyRange.lowerBound),
                                    Self.playbackTransparencyRange.upperBound)
+        floatingPlayerSize = FloatingPlayerSize(rawValue: defaults.integer(forKey: Keys.floatingPlayerSize)) ?? .standard
+        floatingPlayerTransparency = FloatingPlayerTransparency(
+            rawValue: defaults.integer(forKey: Keys.floatingPlayerTransparency)
+        ) ?? .none
         let restoredPins = RootPage.loadPinnedPages(from: defaults)
         pinnedNavigationPages = restoredPins
         defaults.set(restoredPins.map(\.rawValue), forKey: Keys.visibleNavigationPages)

@@ -134,11 +134,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .removeDuplicates()
             .sink { [weak self] scheme in self?.applyAppearance(scheme) }
         let settings = SettingsManager.shared
+        let floatingPlayer = FloatingPlayerController.shared
         PlayerService.shared.trackChanges
             .sink { [weak self] change in
                 guard let self else { return }
-                guard settings.backgroundTrackNotice.shouldPresent(change, applicationIsActive: NSApp.isActive) else {
-                    // A filtered automatic advance can immediately follow a manual skip.
+                guard settings.backgroundTrackNotice.shouldPresent(change, applicationIsActive: NSApp.isActive,
+                                                                    floatingPlayerIsPresented: floatingPlayer.isPresented) else {
+                    // Clear a previous notice when the new track is only shown in the floating player.
                     self.trackHUD?.dismiss()
                     return
                 }
@@ -147,6 +149,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &trackHUDObservers)
         settings.$backgroundTrackNotice
+            .sink { [weak self] _ in self?.trackHUD?.dismiss() }
+            .store(in: &trackHUDObservers)
+        floatingPlayer.$isPresented
+            .filter { $0 }
             .sink { [weak self] _ in self?.trackHUD?.dismiss() }
             .store(in: &trackHUDObservers)
         // App-internal shortcut monitoring (local monitor).
