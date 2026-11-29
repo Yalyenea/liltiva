@@ -16,6 +16,8 @@ final class NativeAudioPlayback: @unchecked Sendable {
     private var seeking = false
     private var seekGeneration = 0
     private var seekPosition: Double = 0
+    private var renderedBeforeSeek: Double = 0
+    private var renderedFromPosition: Double = 0
     private let expectedDuration: Double
 
     init(url: URL, duration: Double, volume: Float, outputDeviceUID: String?,
@@ -68,6 +70,12 @@ final class NativeAudioPlayback: @unchecked Sendable {
         return value.isFinite ? value : seekPosition
     }
 
+    var renderedDuration: Double {
+        let value = player.currentTime().seconds
+        guard !seeking, value.isFinite else { return renderedBeforeSeek }
+        return renderedBeforeSeek + max(0, value - renderedFromPosition)
+    }
+
     var duration: Double {
         let value = item.duration.seconds
         return value.isFinite && value > 0 ? value : expectedDuration
@@ -80,6 +88,7 @@ final class NativeAudioPlayback: @unchecked Sendable {
     }
 
     func seek(to seconds: Double) {
+        renderedBeforeSeek = renderedDuration
         seekGeneration += 1
         let generation = seekGeneration
         seeking = true
@@ -91,6 +100,8 @@ final class NativeAudioPlayback: @unchecked Sendable {
             self.queue.async {
                 guard !self.stopped, self.seekGeneration == generation else { return }
                 self.seeking = false
+                // Use the position reached by this seek as the clock origin.
+                self.renderedFromPosition = self.position
                 if completed && self.wantsPlayback { self.player.play() }
             }
         }

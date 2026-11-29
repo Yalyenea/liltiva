@@ -80,6 +80,33 @@ struct AccountIsolationTests {
         #expect(DeferredAPIProtocol.state.get("/eapi/radio/like") == nil)
     }
 
+    @Test func playbackLogUsesTheCollectorAndChecksItsResponse() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DeferredAPIProtocol.self]
+        let client = NeteaseClient(configuration: configuration, persistsCookies: false)
+        client.setCookies(["MUSIC_U": "synthetic-session"])
+        let session = try #require(client.authenticationFingerprint)
+        let request = Task {
+            try await NeteaseAPI.scrobbleFinish(trackID: 42, sourceID: 21, seconds: 18, session: session, using: client)
+        }
+        let path = "/eapi/feedback/weblog"
+        for _ in 0..<200 where DeferredAPIProtocol.state.get(path) == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let pending = try #require(DeferredAPIProtocol.state.get(path))
+        #expect(pending.request.url?.host == "clientlog.music.163.com")
+        #expect(pending.request.value(forHTTPHeaderField: "Cookie")?.contains("os=osx") == true)
+        pending.finish(code: 524)
+        await #expect(throws: NeteaseAPIError.self) { try await request.value }
+        #expect(client.authenticationFingerprint == session)
+
+        client.setCookies(["MUSIC_U": "synthetic-new-session"])
+        await #expect(throws: CancellationError.self) {
+            try await NeteaseAPI.scrobbleStart(trackID: 42, sourceID: 21, session: session, using: client)
+        }
+        #expect(DeferredAPIProtocol.state.get(path) == nil)
+    }
+
     @Test(arguments: [200, 301, 500])
     func serverLogoutUsesAnIsolatedSessionAndSurfacesFailures(code: Int) async throws {
         let configuration = URLSessionConfiguration.ephemeral

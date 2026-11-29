@@ -263,20 +263,22 @@ enum NeteaseAPI {
     /// `startplay` weblog — writes the song into the 最近播放 (recent-plays)
     /// list. NetEase needs this *and* the `play` weblog; sending only `play`
     /// (as before) bumped the listening ranking but never wrote 最近播放 (#33).
-    static func scrobbleStart(trackID: Int, sourceID: Int) async {
-        await sendWeblog([[
+    static func scrobbleStart(trackID: Int, sourceID: Int, session: String,
+                              using client: NeteaseClient = .shared) async throws {
+        try await sendWeblog([[
             "action": "startplay",
             "json": [
                 "id": trackID, "type": "song",
                 "mainsite": "1", "mainsiteWeb": "1",
                 "content": "id=\(sourceID)",
             ],
-        ]])
+        ]], session: session, using: client)
     }
 
     /// `play` weblog — increments the listening-ranking play count and time.
-    static func scrobbleFinish(trackID: Int, sourceID: Int, seconds: Int) async {
-        await sendWeblog([[
+    static func scrobbleFinish(trackID: Int, sourceID: Int, seconds: Int, session: String,
+                               using client: NeteaseClient = .shared) async throws {
+        try await sendWeblog([[
             "action": "play",
             "json": [
                 "download": 0, "end": "playend", "id": trackID,
@@ -285,16 +287,17 @@ enum NeteaseAPI {
                 "mainsite": "1", "mainsiteWeb": "1",
                 "content": "id=\(sourceID)",
             ],
-        ]])
+        ]], session: session, using: client)
     }
 
-    /// Routed via eapi with the desktop-client cookie (`os=osx`) to match the
-    /// reference scrobble implementation.
-    private static func sendWeblog(_ log: [[String: Any]]) async {
-        guard let data = try? JSONSerialization.data(withJSONObject: log),
-              let logs = String(data: data, encoding: .utf8) else { return }
-        _ = try? await client.eapi("/feedback/weblog", ["logs": logs],
-                                   cookieOverrides: ["os": "osx"])
+    /// The general API can acknowledge an event without recording it. Route
+    /// playback events to the collector and inspect its business response.
+    private static func sendWeblog(_ log: [[String: Any]], session: String, using client: NeteaseClient) async throws {
+        let logs = String(decoding: try JSONSerialization.data(withJSONObject: log), as: UTF8.self)
+        let data = try await client.eapi("/feedback/weblog", ["logs": logs, "e_r": false],
+                                         host: .playbackLog, cookieOverrides: ["os": "osx"],
+                                         expectedAuthentication: session)
+        _ = try client.decoded(CodeOnly.self, from: data)
     }
 
     // MARK: - Playlists

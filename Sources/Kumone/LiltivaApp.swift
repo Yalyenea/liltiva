@@ -114,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var appearanceObserver: AnyCancellable?
     private var trackHUD: BackgroundTrackHUD?
     private var trackHUDObservers: Set<AnyCancellable> = []
+    private var terminationReplyPending = false
     /// Installed by the SwiftUI main scene. Calling it recreates the scene
     /// when its NSWindow was released after the user closed the last window.
     var openMainWindow: (() -> Void)?
@@ -163,6 +164,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         trackHUD?.dismiss()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if terminationReplyPending { return .terminateLater }
+        let reports = PlayerService.shared.finishPlaybackReportsOnQuit()
+        guard !reports.isEmpty else { return .terminateNow }
+        terminationReplyPending = true
+        Task { [weak self] in
+            for report in reports { await report.value }
+            self?.finishTermination(sender)
+        }
+        // Give normal requests time to complete without making an offline
+        // quit wait for the network request timeout.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            self?.finishTermination(sender)
+        }
+        return .terminateLater
+    }
+
+    private func finishTermination(_ sender: NSApplication) {
+        guard terminationReplyPending else { return }
+        terminationReplyPending = false
+        sender.reply(toApplicationShouldTerminate: true)
     }
 
     func applicationWillTerminate(_ notification: Notification) {

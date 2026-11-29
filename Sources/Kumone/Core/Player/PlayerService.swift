@@ -313,8 +313,7 @@ final class PlayerService: ObservableObject {
     private var loadedFile: URL? { didSet { publishCacheFilesInUse() } }
     private var currentLocalURL: URL? { didSet { publishCacheFilesInUse() } }
     private var consecutiveFailures = 0
-    private var scrobbled = false
-    private var startScrobbled = false
+    private let playbackReporter = PlaybackReporter()
 
     // MARK: - Offline playback (downloads)
 
@@ -361,6 +360,9 @@ final class PlayerService: ObservableObject {
                     self.soundEffectState = .unauthorized
                 }
                 guard self.isPlaying, self.sourceLoaded, !self.isScrubbing else { return }
+                if self.playbackReporter.isWaitingForAudio {
+                    self.playbackReporter.observeAudio(at: self.engine.renderedDuration)
+                }
                 let seconds = self.engine.position
                 guard seconds.isFinite else { return }
 
@@ -494,15 +496,15 @@ final class PlayerService: ObservableObject {
             startPlaying(track, userInitiated: true, resumeAt: progress, continuingCurrentTrack: pendingQualityReload)
             return
         } else if enginePaused {
+            beginPlaybackReportIfNeeded()
             engine.resume()
             enginePaused = false
             isPlaying = true
         } else {
             // The source drained (queue end) or was loaded without playing —
             // resume() would be a no-op; re-issue play from where we are.
-            engine.play(from: min(progress, max(0, duration - 0.1)))
+            playEngine(from: min(progress, max(0, duration - 0.1)))
             isPlaying = true
-            scrobbleStartIfNeeded(track)
         }
         NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? 1 : 0)
     }
@@ -1039,7 +1041,7 @@ final class PlayerService: ObservableObject {
     }
 
     private func handleItemEnded() {
-        scrobbleIfNeeded(completed: true)
+        finishPlaybackReport()
 
         let stopAtTrackEnd = sleepTimer.consumeEndOfCurrentTrack()
         guard isPlaying || stopAtTrackEnd else { return }
@@ -1057,10 +1059,9 @@ final class PlayerService: ObservableObject {
         }
 
         if repeatMode == .one, !isFMMode {
-            scrobbled = false
             if hasLocalFile {
                 progress = 0
-                engine.play(from: 0)
+                playEngine(from: 0)
                 isPlaying = true
                 NowPlayingManager.shared.updateElapsed(0, rate: 1)
             } else if let track = currentTrack {
@@ -1113,14 +1114,12 @@ final class PlayerService: ObservableObject {
         enginePaused = false
 
         if !continuingCurrentTrack {
-            scrobbleIfNeeded(completed: false)
+            finishPlaybackReport()
             let change = PlaybackTrackChange(previousID: currentTrack?.id, track: track, userInitiated: userInitiated)
             currentTrack = track
             if let change { trackChanges.send(change) }
             playbackAccountID = AccountStore.shared.profile?.userId
             lyrics = nil
-            scrobbled = false
-            startScrobbled = false
             lyricsCursor.activeIndex = nil
         }
         progress = resumeAt
@@ -1316,8 +1315,7 @@ final class PlayerService: ObservableObject {
                 loadedFile = local
                 currentLocalURL = local
                 if isPlaying {
-                    engine.play(from: min(resumeAt, max(0, fileDuration - 0.05)))
-                    scrobbleStartIfNeeded(track)
+                    playEngine(from: min(resumeAt, max(0, fileDuration - 0.05)))
                 } else {
                     enginePaused = false
                 }
@@ -1357,8 +1355,7 @@ final class PlayerService: ObservableObject {
         engine.startStreaming(from: resolved.url, formatHint: key.fileExtension,
                               writingTo: partURL, preserveSampleRate: sourceQuality?.preservesSampleRate == true)
         if isPlaying {
-            engine.play(from: 0)
-            scrobbleStartIfNeeded(track)
+            playEngine(from: 0)
         } else {
             enginePaused = false
         }
@@ -1400,8 +1397,7 @@ final class PlayerService: ObservableObject {
         engine.startRemote(from: url, formatHint: currentFormatHint, at: progress,
                            preserveSampleRate: quality.preservesSampleRate, recovering: recovering)
         if isPlaying {
-            engine.play(from: progress)
-            scrobbleStartIfNeeded(track)
+            playEngine(from: progress)
         }
         refreshSoundEffect()
         NowPlayingManager.shared.updateElapsed(progress, rate: 0)
@@ -1462,8 +1458,7 @@ final class PlayerService: ObservableObject {
         isBuffering = isPlaying && !url.isFileURL
         pendingQualityReload = false
         if isPlaying {
-            engine.play(from: position)
-            scrobbleStartIfNeeded(track)
+            playEngine(from: position)
         } else {
             enginePaused = false
         }
@@ -1746,8 +1741,7 @@ final class PlayerService: ObservableObject {
         duration = fileDuration
         reportSourceReady()
         if isPlaying {
-            engine.play(from: min(position, max(0, fileDuration - 0.05)))
-            scrobbleStartIfNeeded(track)
+            playEngine(from: min(position, max(0, fileDuration - 0.05)))
         } else {
             enginePaused = false
         }
@@ -1866,25 +1860,27 @@ final class PlayerService: ObservableObject {
 
     // MARK: - Scrobble
 
-    /// Tell the server the track started, once per track. Called from the
-    /// point playback actually begins — the cache-hit path and the streaming
-    /// path both reach it, and `startPlaying` clears the flag.
-    private func scrobbleStartIfNeeded(_ track: Track) {
-        guard !startScrobbled else { return }
-        startScrobbled = true
-        let tid = track.id
-        let sid = source.sourceID
-        Task.detached { await NeteaseAPI.scrobbleStart(trackID: tid, sourceID: sid) }
+    private func playEngine(from position: TimeInterval) {
+        beginPlaybackReportIfNeeded()
+        engine.play(from: position)
     }
 
-    private func scrobbleIfNeeded(completed: Bool) {
-        guard let track = currentTrack, !scrobbled, progress > 1 else { return }
-        scrobbled = true
-        let seconds = completed ? Int(duration) : Int(progress)
-        let sourceID = source.sourceID
-        Task.detached {
-            await NeteaseAPI.scrobbleFinish(trackID: track.id, sourceID: sourceID, seconds: seconds)
-        }
+    private func beginPlaybackReportIfNeeded() {
+        guard !playbackReporter.hasSession, let track = currentTrack,
+              let session = AccountStore.shared.socialSession else { return }
+        playbackReporter.begin(trackID: track.id, sourceID: source.sourceID, session: session,
+                               at: engine.renderedDuration)
+    }
+
+    private func finishPlaybackReport() {
+        guard playbackReporter.hasSession else { return }
+        playbackReporter.finish(at: engine.renderedDuration)
+    }
+
+    func finishPlaybackReportsOnQuit() -> [Task<Void, Never>] {
+        if playbackReporter.hasSession, isPlaying { pause() }
+        finishPlaybackReport()
+        return playbackReporter.pendingRequests
     }
 
     // MARK: - Shuffle helpers
@@ -2015,8 +2011,8 @@ final class PlayerService: ObservableObject {
     func resume(_ session: PlaybackSession) throws {
         let accountID = AccountStore.shared.authenticatedAccountID
         try session.validateAccess(accountID: accountID)
-        scrobbleIfNeeded(completed: false)
         pause()
+        finishPlaybackReport()
         applyPlaybackSession(session)
         startPlaying(session.currentTrack, userInitiated: true, resumeAt: session.progress)
     }
@@ -2045,8 +2041,6 @@ final class PlayerService: ObservableObject {
         fmUpcoming = []
         progress = session.progress
         duration = session.currentTrack.duration
-        // A received checkpoint is not listening earned on this device.
-        scrobbled = true
     }
 
     func checkpointPlayback() { persistState() }
@@ -2059,7 +2053,7 @@ final class PlayerService: ObservableObject {
         resolveGeneration += 1
         resolveTask?.cancel()
         resolveTask = nil
-        scrobbled = true
+        playbackReporter.discardSession()
         pause()
         stopForOffline()
         releaseOfflineLease()

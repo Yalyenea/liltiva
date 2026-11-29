@@ -526,31 +526,47 @@ struct PlaybackEngineSmokeTests {
     // (b) seek / pause / resume semantics on a file deck.
     @Test func seekPauseResume() async throws {
         guard await audioOutputAvailable.value else { return }
-        struct Outcome { var seekPos = TimeInterval(-1); var pausedA = TimeInterval(-1)
-                         var pausedB = TimeInterval(-1); var resumed = TimeInterval(-1) }
+        struct Outcome {
+            var seekPos: TimeInterval = -1
+            var pausedA: TimeInterval = -1
+            var pausedB: TimeInterval = -1
+            var resumed: TimeInterval = -1
+            var renderedBeforeSeek: TimeInterval = -1
+            var renderedAfterSeek: TimeInterval = -1
+            var renderedPausedA: TimeInterval = -1
+            var renderedPausedB: TimeInterval = -1
+            var renderedAfterResume: TimeInterval = -1
+            var renderedAfterStop: TimeInterval = -1
+        }
         let result = await withWatchdog("seekPauseResume", timeout: 25) { () -> Outcome in
             var o = Outcome()
             let engine = PlaybackEngine()
             _ = EventLog(engine)
-            defer { engine.stop() }
             guard (try? engine.loadFile(at: Fixtures.sixSecondCAF)) != nil else { return o }
             engine.outputVolume = 0
             engine.play(from: 0)
             Thread.sleep(forTimeInterval: 0.5)
 
+            o.renderedBeforeSeek = engine.renderedDuration
             engine.seek(to: 3)
             // Seek is async on the engine queue; wait for it to land.
             o.seekPos = pollPosition(engine, past: 2.9, timeout: 1)
+            o.renderedAfterSeek = engine.renderedDuration
 
             engine.pause()
             Thread.sleep(forTimeInterval: 0.2) // let the async pause land
             o.pausedA = engine.position
+            o.renderedPausedA = engine.renderedDuration
             Thread.sleep(forTimeInterval: 0.5)
             o.pausedB = engine.position
+            o.renderedPausedB = engine.renderedDuration
 
             engine.resume()
             Thread.sleep(forTimeInterval: 1.0)
             o.resumed = engine.position
+            o.renderedAfterResume = engine.renderedDuration
+            engine.stop()
+            o.renderedAfterStop = engine.renderedDuration
             return o
         }
         guard let o = result else { return }
@@ -559,6 +575,10 @@ struct PlaybackEngineSmokeTests {
                 "position must freeze while paused (\(o.pausedA) → \(o.pausedB))")
         #expect(o.resumed > o.pausedB + 0.5,
                 "position must advance after resume (\(o.pausedB) → \(o.resumed))")
+        #expect(abs(o.renderedAfterSeek - o.renderedBeforeSeek) < 0.3)
+        #expect(o.renderedPausedA == o.renderedPausedB)
+        #expect(o.renderedAfterResume > o.renderedPausedB + 0.5)
+        #expect(o.renderedAfterStop >= o.renderedAfterResume)
     }
 
     // (b2) **A resume must not cut a hole into the sound, must pick the song

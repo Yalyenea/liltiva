@@ -77,7 +77,11 @@ final class PlaybackEngine: @unchecked Sendable {
     private var startOffset: TimeInterval = 0
     private var lastKnownPosition: TimeInterval = 0
     private var pendingBuffers = 0
-    private var scheduledProgressiveDuration: TimeInterval = 0
+    private var scheduledAudioDuration: TimeInterval = 0
+    // Keep the rendered amount when a seek or source replacement resets the
+    // node's clock. A new track takes a fresh baseline from the engine total.
+    private var renderedBeforeSchedule: TimeInterval = 0
+    private var renderedInSchedule: TimeInterval = 0
     private var streamEnded = false
     private var streamStalled = false
     private var streamRebuffering = false
@@ -133,6 +137,7 @@ final class PlaybackEngine: @unchecked Sendable {
     var usesNativePlayback: Bool { queue.sync { nativePlayback != nil } }
     var position: TimeInterval { queue.sync { positionLocked() } }
     var duration: TimeInterval? { queue.sync { durationLocked() } }
+    var renderedDuration: TimeInterval { queue.sync { renderedDurationLocked() } }
 
     /// Check when consuming on the UI actor: an event can already be queued
     /// when a later source replaces the one which produced it.
@@ -371,7 +376,6 @@ final class PlaybackEngine: @unchecked Sendable {
     }
 
     private func acceptStreamBufferLocked(_ buffer: AVAudioPCMBuffer, loader: ProgressiveLoader) {
-        scheduledProgressiveDuration += Double(buffer.frameLength) / buffer.format.sampleRate
         scheduleBufferLocked(buffer)
         resumeStreamIfReadyLocked()
         if pendingBuffers >= streamHighWater { loader.setDownloadSuspended(true) }
@@ -451,6 +455,7 @@ final class PlaybackEngine: @unchecked Sendable {
     func stop() { queue.async { self.resetLocked() } }
 
     private func resetLocked() {
+        retireScheduleLocked()
         cancelPauseDrainLocked()
         generation += 1
         sourceGeneration += 1
@@ -473,7 +478,6 @@ final class PlaybackEngine: @unchecked Sendable {
         startOffset = 0
         lastKnownPosition = 0
         pendingBuffers = 0
-        scheduledProgressiveDuration = 0
         streamEnded = false
         streamStalled = false
         streamRebuffering = false
@@ -513,6 +517,7 @@ final class PlaybackEngine: @unchecked Sendable {
     }
 
     private func resetScheduleLocked(from seconds: TimeInterval) {
+        retireScheduleLocked()
         generation += 1
         player.stop()
         // A seek is a discontinuity: neither filters nor convolution/reverb
@@ -520,7 +525,6 @@ final class PlaybackEngine: @unchecked Sendable {
         soundEqualizer.reset()
         soundRenderer.node.reset()
         pendingBuffers = 0
-        scheduledProgressiveDuration = 0
         streamEnded = false
         streamStalled = false
         streamRebuffering = false
@@ -534,6 +538,7 @@ final class PlaybackEngine: @unchecked Sendable {
         resetScheduleLocked(from: Double(start) / rate)
         let scheduledGeneration = generation
         let remaining = file.length - start
+        scheduledAudioDuration = Double(remaining) / rate
         guard remaining > 0 else {
             queue.async { [weak self] in self?.handleFinishedLocked(generation: scheduledGeneration) }
             return
@@ -547,6 +552,7 @@ final class PlaybackEngine: @unchecked Sendable {
 
     private func scheduleBufferLocked(_ buffer: AVAudioPCMBuffer, played: (() -> Void)? = nil) {
         pendingBuffers += 1
+        scheduledAudioDuration += Double(buffer.frameLength) / buffer.format.sampleRate
         let scheduledGeneration = generation
         player.scheduleBuffer(buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
             guard let self else { return }
@@ -565,6 +571,8 @@ final class PlaybackEngine: @unchecked Sendable {
                     }
                 }
                 guard self.pendingBuffers == 0, self.wantsPlayback else { return }
+                // dataPlayedBack has confirmed every buffer in this schedule.
+                self.renderedInSchedule = self.scheduledAudioDuration
                 if self.streamEnded { self.handleFinishedLocked(generation: scheduledGeneration) }
                 else if !self.streamStalled {
                     switch self.source {
@@ -585,6 +593,7 @@ final class PlaybackEngine: @unchecked Sendable {
     private func handleFinishedLocked(generation: Int) {
         guard self.generation == generation, wantsPlayback else { return }
         wantsPlayback = false
+        renderedInSchedule = scheduledAudioDuration
         if let duration = durationLocked() { lastKnownPosition = duration }
         emitLocked(.finished)
     }
@@ -631,8 +640,24 @@ final class PlaybackEngine: @unchecked Sendable {
               let rendered = player.playerTime(forNodeTime: time), rendered.sampleRate > 0 else {
             return lastKnownPosition
         }
-        lastKnownPosition = max(startOffset, startOffset + Double(rendered.sampleTime) / rendered.sampleRate)
+        let elapsed = max(0, Double(rendered.sampleTime) / rendered.sampleRate)
+        lastKnownPosition = startOffset + elapsed
+        // The player node's clock can run past the last buffer while waiting
+        // for more audio. Only scheduled audio can count towards listening.
+        renderedInSchedule = max(renderedInSchedule, min(elapsed, scheduledAudioDuration))
         return lastKnownPosition
+    }
+
+    private func renderedDurationLocked() -> TimeInterval {
+        if let nativePlayback { return renderedBeforeSchedule + nativePlayback.renderedDuration }
+        _ = positionLocked()
+        return renderedBeforeSchedule + renderedInSchedule
+    }
+
+    private func retireScheduleLocked() {
+        renderedBeforeSchedule = renderedDurationLocked()
+        renderedInSchedule = 0
+        scheduledAudioDuration = 0
     }
 
     private func durationLocked() -> TimeInterval? {
@@ -643,7 +668,7 @@ final class PlaybackEngine: @unchecked Sendable {
         case .convertedFile(let feeder): return feeder.duration
         case .stream(let loader):
             // At EOF the complete PCM schedule gives the end position without a bitrate estimate.
-            return streamEnded ? startOffset + scheduledProgressiveDuration : loader.estimatedDuration
+            return streamEnded ? startOffset + scheduledAudioDuration : loader.estimatedDuration
         case .remote(let loader): return loader.estimatedDuration
         }
     }

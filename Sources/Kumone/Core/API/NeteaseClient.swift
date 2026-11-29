@@ -249,10 +249,15 @@ final class NeteaseClient: @unchecked Sendable {
         return try await perform(request, authentication: authentication, absorbResponseCookies: absorbResponseCookies)
     }
 
-    /// POST to `https://interface.music.163.com/eapi<path>` with eapi encryption.
+    enum EAPIHost: String {
+        case interface = "interface.music.163.com"
+        case playbackLog = "clientlog.music.163.com"
+    }
+
+    /// POST to the selected NetEase host with eapi encryption.
     /// The digest is computed over the corresponding `/api<path>` path.
     func eapi(_ path: String, _ payload: [String: Any] = [:],
-              cookieOverrides: [String: String] = [:], desktop: Bool = false,
+              host: EAPIHost = .interface, cookieOverrides: [String: String] = [:], desktop: Bool = false,
               expectedAuthentication: String? = nil) async throws -> Data {
         let (authentication, cookies) = requestCredentials()
         if let expectedAuthentication, authentication.binding != expectedAuthentication { throw CancellationError() }
@@ -295,7 +300,7 @@ final class NeteaseClient: @unchecked Sendable {
         let json = try JSONSerialization.data(withJSONObject: body)
         let form = NeteaseCrypto.eapi(apiPath: apiPath, payload: json)
 
-        let url = URL(string: "https://interface.music.163.com/eapi\(path)")!
+        let url = URL(string: "https://\(host.rawValue)/eapi\(path)")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue(desktop ? Self.desktopUserAgent : Self.userAgent, forHTTPHeaderField: "User-Agent")
@@ -304,7 +309,8 @@ final class NeteaseClient: @unchecked Sendable {
         request.setValue(cookieHeader(extra: ["os": "pc", "appver": "3.1.17"], overrides: outgoingCookies, snapshot: cookies),
                          forHTTPHeaderField: "Cookie")
         request.httpBody = Self.encodeForm(form)
-        return try await perform(request, authentication: authentication)
+        // The log collector only records events. Its reply cannot update the login.
+        return try await perform(request, authentication: authentication, absorbResponseCookies: host == .interface)
     }
 
     private func perform(_ request: URLRequest, authentication: (epoch: UInt64, binding: String?), absorbResponseCookies: Bool = true) async throws -> Data {
