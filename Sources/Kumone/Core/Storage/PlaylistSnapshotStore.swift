@@ -6,8 +6,7 @@ struct PlaylistSnapshot: Codable {
     var savedAt: Date = .now
 
     var isComplete: Bool {
-        detail.trackIds.count == detail.trackCount
-            && Set(detail.tracks.map(\.id)) == Set(detail.trackIds.map(\.id))
+        detail.hasCompleteMembership(for: detail.tracks)
     }
 
     func needsBackgroundRefresh(summary: PlaylistSummary?, now: Date = .now) -> Bool {
@@ -49,17 +48,57 @@ struct PlaylistSnapshot: Codable {
 actor PlaylistSnapshotStore {
     static let shared = PlaylistSnapshotStore(directory: KumonePaths.applicationSupport.appendingPathComponent("playlists"))
     let directory: URL
+    private struct FileVersion: Equatable {
+        let fileNumber: UInt64
+        let modifiedAt: Date
+        let bytes: Int
+
+        init?(at url: URL) {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let fileNumber = attributes[.systemFileNumber] as? UInt64,
+                  let modifiedAt = attributes[.modificationDate] as? Date,
+                  let bytes = attributes[.size] as? Int else { return nil }
+            self.fileNumber = fileNumber
+            self.modifiedAt = modifiedAt
+            self.bytes = bytes
+        }
+    }
+    private final class CachedSnapshot {
+        let value: PlaylistSnapshot
+        let fileVersion: FileVersion
+
+        init(_ value: PlaylistSnapshot, fileVersion: FileVersion) {
+            self.value = value
+            self.fileVersion = fileVersion
+        }
+    }
+    private let recentSnapshots = NSCache<NSURL, CachedSnapshot>()
+    private let maximumCachedBytes = 6 * 1024 * 1024
     private var refreshes: [URL: (token: UUID, background: Bool)] = [:]
     private var foregroundRefreshes: [URL: Set<UUID>] = [:]
     private var removedTracks: [URL: Set<Int>] = [:]
     private var recommendationReplacements: [URL: [Int: Track]] = [:]
 
-    init(directory: URL) { self.directory = directory }
+    init(directory: URL) {
+        self.directory = directory
+        recentSnapshots.countLimit = 2
+        recentSnapshots.totalCostLimit = maximumCachedBytes
+    }
 
-    func load(id: Int, scope: String) -> PlaylistSnapshot? {
-        guard let data = try? Data(contentsOf: file(id: id, scope: scope)),
+    func load(id: Int, scope: String, cacheResult: Bool = true) -> PlaylistSnapshot? {
+        let url = file(id: id, scope: scope)
+        let key = url as NSURL
+        let cached = recentSnapshots.object(forKey: key)
+        let version = cacheResult || cached != nil ? FileVersion(at: url) : nil
+        if let cached {
+            if cached.fileVersion == version { return cached.value }
+            // The file can disappear or be atomically replaced after a cache hit.
+            recentSnapshots.removeObject(forKey: key)
+        }
+        guard let data = try? Data(contentsOf: url),
               let snapshot = try? JSONDecoder().decode(PlaylistSnapshot.self, from: data),
               snapshot.detail.id == id else { return nil }
+        if cacheResult { cache(snapshot, at: key, version: version) }
         return snapshot
     }
 
@@ -91,13 +130,13 @@ actor PlaylistSnapshotStore {
 
     func save(_ snapshot: PlaylistSnapshot, scope: String, token: UUID) throws {
         let url = file(id: snapshot.detail.id, scope: scope)
-        guard refreshes[url]?.token == token else { return }
+        guard let refresh = refreshes[url], refresh.token == token else { return }
         var snapshot = snapshot
         for (id, replacement) in recommendationReplacements[url] ?? [:] {
             snapshot.replaceRecommendation(id, with: replacement)
         }
         if let removed = removedTracks[url], !removed.isEmpty { snapshot.remove(removed) }
-        try write(snapshot, to: url)
+        try write(snapshot, to: url, cacheResult: !refresh.background)
     }
 
     func remove(trackID: Int, playlistID: Int, scope: String) throws {
@@ -126,9 +165,34 @@ actor PlaylistSnapshotStore {
             .appendingPathComponent("\(id).json")
     }
 
-    private func write(_ snapshot: PlaylistSnapshot, to url: URL) throws {
+    private func write(_ snapshot: PlaylistSnapshot, to url: URL, cacheResult: Bool = true) throws {
         try DownloadFileProtection.prepareDirectory(url.deletingLastPathComponent())
-        try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+        let data = try JSONEncoder().encode(snapshot)
+        try data.write(to: url, options: .atomic)
+        // A library-wide refresh updates existing entries without displacing
+        // the playlists in use on the detail page or during playback.
+        let key = url as NSURL
+        if cacheResult || recentSnapshots.object(forKey: key) != nil {
+            cache(snapshot, at: key, version: FileVersion(at: url))
+        }
         try DownloadFileProtection.protect(url)
+    }
+
+    private func cache(_ snapshot: PlaylistSnapshot, at key: NSURL, version: FileVersion?) {
+        guard let version else {
+            recentSnapshots.removeObject(forKey: key)
+            return
+        }
+        // Charge the decoded arrays as well as the encoded size, which
+        // estimates the strings and other backing storage they reference.
+        let cost = version.bytes
+            + snapshot.detail.tracks.count * MemoryLayout<Track>.stride
+            + snapshot.detail.trackIds.count * MemoryLayout<TrackIDRef>.stride
+            + snapshot.privileges.count * (MemoryLayout<Int>.stride + MemoryLayout<TrackPrivilege>.stride)
+        if cost <= maximumCachedBytes {
+            recentSnapshots.setObject(CachedSnapshot(snapshot, fileVersion: version), forKey: key, cost: cost)
+        } else {
+            recentSnapshots.removeObject(forKey: key)
+        }
     }
 }

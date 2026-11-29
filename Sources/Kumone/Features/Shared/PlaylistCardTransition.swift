@@ -5,9 +5,9 @@ struct PlaylistCardPreview {
     let title: String
     let coverURL: URL?
 
-    init(_ playlist: PlaylistSummary) {
+    init(_ playlist: PlaylistSummary, coverPixels: Int = 384) {
         self.init(destination: .playlist(playlist.id), title: playlist.name,
-                  coverURL: playlist.coverURL?.resizedImageURL(384))
+                  coverURL: playlist.coverURL?.resizedImageURL(coverPixels))
     }
 
     init(destination: Destination, title: String, coverURL: URL?) {

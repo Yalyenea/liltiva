@@ -362,7 +362,7 @@ final class ShortcutManager: ObservableObject {
             guard !player.showNowPlaying, !PopupPresentation.isPresented, window?.attachedSheet == nil else { return false }
             if let grid = PlaylistGridResponder.active(in: window) {
                 if let editor = window?.firstResponder as? NSTextView,
-                   (editor.delegate as? ShortcutSearchField.Field)?.grid !== grid { return false }
+                   grid.searchField?.currentEditor() !== editor { return false }
                 if action == .playSelectedRow, window?.firstResponder !== grid { return false }
                 if action != .searchPlaylist, let control = window?.firstResponder as? NSControl,
                    control !== grid.searchField { return false }

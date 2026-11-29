@@ -7,7 +7,6 @@ struct TrackListScrollView<Header: View, Rows: View, Footer: View>: View {
     var style: TrackRowStyle = .full
     var spacing: CGFloat = 20
     var headerHeight: CGFloat? = nil
-    var playCollection: (() -> Bool)? = nil
     @ViewBuilder var header: () -> Header
     @ViewBuilder var rows: (TrackListView.Layout) -> Rows
     @ViewBuilder var footer: () -> Footer
@@ -18,8 +17,7 @@ struct TrackListScrollView<Header: View, Rows: View, Footer: View>: View {
             header: AnyView(header().padding(.bottom, spacing)),
             footer: AnyView(footer().padding(.top, spacing)),
             headerHeight: headerHeight,
-            rowHeight: style.desktopRowHeight + 1,
-            playCollection: playCollection
+            rowHeight: style.desktopRowHeight + 1
         ) { index in
             AnyView(rows(.singleRow(index)))
         }
@@ -28,26 +26,33 @@ struct TrackListScrollView<Header: View, Rows: View, Footer: View>: View {
 }
 
 /// Both playlist presentations use the same filtered track order, page header and playback actions.
-struct PlaylistSongBrowser<Header: View, Song: View, Footer: View>: View {
+struct PlaylistSongBrowser<Header: View, Footer: View>: View {
     let layout: PlaylistDisplayLayout
-    let trackIDs: [Int]
+    let trackList: TrackListView
     var footerHeight: CGFloat? = nil
-    let playCollection: () -> Bool
-    @ViewBuilder var header: () -> Header
-    @ViewBuilder var song: (TrackListView.Layout) -> Song
+    @ViewBuilder var header: (PlaylistPlayAllButton) -> Header
     @ViewBuilder var footer: () -> Footer
+    @EnvironmentObject private var account: AccountStore
 
     var body: some View {
+        let trackIDs = trackList.tracks.map(\.id)
+        let scope = account.offlineScope
+        let playCollection = { account.offlineScope == scope && trackList.play(in: account) }
+        let playAll = PlaylistPlayAllButton(isEnabled: trackList.canPlay(in: account), play: playCollection)
         switch layout {
         case .list:
-            TrackTable(trackIDs: trackIDs, header: AnyView(header()), footer: AnyView(footer().padding(.top, 20)),
-                       footerHeight: footerHeight, rowHeight: TrackRowStyle.playlistCompact.desktopRowHeight + 1,
+            TrackTable(trackIDs: trackIDs, header: AnyView(header(playAll)), footer: AnyView(footer().padding(.top, 20)),
+                       footerHeight: footerHeight, rowHeight: trackList.style.desktopRowHeight + 1,
                        playCollection: playCollection) { index in
-                AnyView(song(.singleRow(index)).padding(.horizontal, Theme.Layout.contentInset - 10))
+                AnyView(trackList.withLayout(.singleRow(index)).padding(.horizontal, Theme.Layout.contentInset - 10))
             }
         case .grid:
-            PlaylistSongGrid(trackIDs: trackIDs, playCollection: playCollection, header: header, footer: footer) { index in
-                song(.gridItem(index))
+            PlaylistSongGrid(trackIDs: trackIDs, playCollection: playCollection) {
+                header(playAll)
+            } footer: {
+                footer()
+            } cell: { index in
+                trackList.withLayout(.gridItem(index))
             }
         }
     }

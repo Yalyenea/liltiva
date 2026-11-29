@@ -6,13 +6,22 @@ import ImageIO
 /// never erases the last successful response or makes a complete song unplayable.
 actor OfflineMetadataStore {
     static let shared = OfflineMetadataStore(directory: OfflineStore.shared.directory.appendingPathComponent("metadata"))
+    private static let hexDigits = Array("0123456789abcdef".utf8)
     nonisolated let directory: URL
     private var lastCleanup = Date.distantPast
 
     init(directory: URL) { self.directory = directory }
 
     static func key(_ value: String) -> String {
-        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        let digest = SHA256.hash(data: Data(value.utf8))
+        // These lowercase hex names must match files written by older builds.
+        var name: [UInt8] = []
+        name.reserveCapacity(SHA256.Digest.byteCount * 2)
+        for byte in digest {
+            name.append(hexDigits[Int(byte >> 4)])
+            name.append(hexDigits[Int(byte & 0x0f)])
+        }
+        return String(decoding: name, as: UTF8.self)
     }
 
     private func folder(_ scope: String) -> URL { directory.appendingPathComponent(Self.key(scope), isDirectory: true) }
@@ -45,10 +54,15 @@ actor OfflineMetadataStore {
 
     func artwork(url: URL, scope: String) -> Data? { try? Data(contentsOf: artworkURL(url, scope: scope)) }
 
+    private func hasArtwork(url: URL, scope: String) -> Bool {
+        let properties = try? artworkURL(url, scope: scope).resourceValues(forKeys: [.isRegularFileKey, .isReadableKey])
+        return properties?.isRegularFile == true && properties?.isReadable == true
+    }
+
     func hasDisplayData(track: Track, scope: String) -> Bool {
         let hasLyrics = lyrics(trackID: track.id, scope: scope) != nil
-        let hasArtwork = track.album.picUrl.flatMap(URL.init(string:)).map { artwork(url: $0, scope: scope) != nil } ?? true
-        return hasLyrics && hasArtwork
+        let hasCover = track.album.picUrl.flatMap(URL.init(string:)).map { hasArtwork(url: $0, scope: scope) } ?? true
+        return hasLyrics && hasCover
     }
 
     func fetchDisplayData(track: Track, scope: String) async {
@@ -65,7 +79,7 @@ actor OfflineMetadataStore {
     func keepPlaybackData(track: Track, lyrics: LyricResponse?, scope: String) async {
         try? save(track: track, scope: scope)
         if let lyrics { try? save(lyrics: lyrics, trackID: track.id, scope: scope) }
-        guard let url = track.album.picUrl.flatMap(URL.init(string:)), artwork(url: url, scope: scope) == nil else { return }
+        guard let url = track.album.picUrl.flatMap(URL.init(string:)), !hasArtwork(url: url, scope: scope) else { return }
         if let (url, data) = await fetchArtwork(track: track), !Task.isCancelled {
             try? saveArtwork(data, url: url, scope: scope)
         }

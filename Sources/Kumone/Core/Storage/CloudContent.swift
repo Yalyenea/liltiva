@@ -5,7 +5,9 @@ import Foundation
 final class CloudContent: ObservableObject {
     static let shared = CloudContent()
 
-    @Published private(set) var snapshot: CloudSnapshot?
+    @Published private(set) var snapshot: CloudSnapshot? {
+        didSet { discardDisplayedTracks() }
+    }
     @Published private(set) var isLoading = true
     @Published private(set) var isRefreshing = false
     @Published private(set) var errorMessage: String?
@@ -35,18 +37,24 @@ final class CloudContent: ObservableObject {
         self.pageLoader = pageLoader
     }
 
-    var tracks: [Track] { snapshot?.items.compactMap(\.simpleSong) ?? [] }
+    private var lastDisplay: (query: String, sort: PlaylistTrackSort, tracks: [Track])?
+    var tracks: [Track] { tracks(matching: "") }
+    var hasTracks: Bool { snapshot?.items.contains { $0.simpleSong != nil } == true }
 
-    func tracks(matching query: String) -> [Track] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return tracks }
-        return snapshot?.items.compactMap { item in
+    func discardDisplayedTracks() { lastDisplay = nil }
+
+    func tracks(matching query: String, sort: PlaylistTrackSort = .addedNewestFirst) -> [Track] {
+        if let lastDisplay, lastDisplay.query == query, lastDisplay.sort == sort { return lastDisplay.tracks }
+        let search = PlaylistTrackSearch(query)
+        let matches: [Track] = snapshot?.items.compactMap { item in
             guard let track = item.simpleSong else { return nil }
             // Matched tracks and the original uploads can have different names and tags.
-            let fields = [track.name, track.artistNames, track.album.name,
-                          item.songName, item.artist, item.album, item.fileName]
-            return fields.contains { $0?.localizedStandardContains(query) == true } ? track : nil
+            return search.matches(track) || search.matches(item.songName) || search.matches(item.artist)
+                || search.matches(item.album) || search.matches(item.fileName) ? track : nil
         } ?? []
+        let result = sort.sorted(matches)
+        lastDisplay = (query, sort, result)
+        return result
     }
 
     func activateAccount(scope: String?, session: String?) {

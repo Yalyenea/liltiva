@@ -275,6 +275,17 @@ struct ImageCacheClearTests {
         #expect(view.layer?.contents != nil)
         #expect(view.hitTest(.zero) == nil)
 
+        let previousAppearance = storage.generation
+        storage.setPresented(false)
+        #expect(view.layer?.contents == nil)
+        #expect(storage.state.image(for: url) == nil)
+        storage.setPresented(true)
+        storage.reset(for: url)
+        storage.finish(image, for: url, generation: previousAppearance)
+        #expect(view.layer?.contents == nil)
+        storage.finish(image, for: url, generation: storage.generation)
+        #expect(view.layer?.contents != nil)
+
         visibility.setBrowsingVisible(false)
         #expect(view.layer?.contents == nil)
         #expect(view.layer?.animationKeys()?.isEmpty != false)

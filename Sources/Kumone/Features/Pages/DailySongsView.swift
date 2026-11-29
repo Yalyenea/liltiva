@@ -4,48 +4,32 @@ struct DailySongsView: View {
     @StateObject private var model = CachedContent<[Track]>()
     @State private var filter = ""
     @AppStorage("playlist.songLayout.daily") private var songLayout: PlaylistDisplayLayout = .list
+    @AppStorage("playlist.sort.daily") private var sortOrder: PlaylistTrackSort = .addedNewestFirst
 
-    private let player = PlayerService.shared
     @EnvironmentObject private var account: AccountStore
 
     var body: some View {
         let displayed = filteredTracks
-        PlaylistSongBrowser(layout: songLayout, trackIDs: displayed.map(\.id), playCollection: playCollection) {
-            header
+        let trackList = TrackListView(tracks: displayed, style: .playlistCompact, source: .daily, context: .daily,
+                                      recommendationContext: .daily, onRecommendationReduced: replaceRecommendation)
+        PlaylistSongBrowser(layout: songLayout, trackList: trackList) { playAll in
+            header(playAll: playAll)
                 .padding(.horizontal, Theme.Layout.contentInset)
                 .padding(.top, 16)
                 .padding(.bottom, 14)
-        } song: { layout in
-            TrackListView(
-                tracks: displayed,
-                style: .playlistCompact,
-                source: .daily,
-                context: .daily,
-                recommendationContext: .daily,
-                onRecommendationReduced: { rejected, replacement in
-                    var updated = tracks
-                    updated.replaceRecommendation(rejected, with: replacement)
-                    let scope = account.offlineScope, session = account.socialSession
-                    Task {
-                        guard scope == account.offlineScope, session == account.socialSession else { return }
-                        do { try await model.replace(updated) }
-                        catch { ToastCenter.shared.show(error.localizedDescription) }
-                    }
-                },
-                layout: layout
-            )
         } footer: {
             VStack(spacing: 16) {
-                status
+                status(resultsAreEmpty: displayed.isEmpty)
                 PlayerClearanceSpacer()
             }
         }
         .navigationTitle("每日推荐")
+        .onChange(of: account.authenticatedAccountID) { _, _ in filter = "" }
         .task(id: account.socialSession) { await load() }
     }
 
     @ViewBuilder
-    private var status: some View {
+    private func status(resultsAreEmpty: Bool) -> some View {
         if model.isLoading {
             ProgressView().frame(maxWidth: .infinity, minHeight: 300)
         } else if account.authenticatedAccountID == nil {
@@ -57,6 +41,9 @@ struct DailySongsView: View {
         } else if tracks.isEmpty {
             EmptyStateView(icon: "calendar.badge.clock", title: "暂无每日推荐")
                 .frame(minHeight: 300)
+        } else if resultsAreEmpty {
+            EmptyStateView(icon: "magnifyingglass", title: "没有匹配的歌曲")
+                .frame(minHeight: 300)
         }
         if let error = model.error, model.value != nil {
             HStack {
@@ -66,7 +53,7 @@ struct DailySongsView: View {
         }
     }
 
-    private var header: some View {
+    private func header(playAll: PlaylistPlayAllButton) -> some View {
         SongCollectionHeader(title: String(localized: "每日推荐")) {
             ZStack {
                 Theme.accent.opacity(0.1)
@@ -90,36 +77,15 @@ struct DailySongsView: View {
         } summary: {
             Color.clear
         } actions: {
-            SongCollectionActionRow {
-                Button {
-                    _ = playCollection()
-                } label: {
-                    Label("播放全部", systemImage: "play.fill")
-                }
-                .buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
-                .collectionPlaybackHint()
-                .disabled(tracks.isEmpty)
-            } secondary: {
+            PlaylistSongActions(playAll: playAll, layout: $songLayout, sortOrder: $sortOrder, filter: $filter) {
                 Button { Task { await load(force: true) } } label: {
                     Image(systemName: "arrow.clockwise")
                 }
                 .buttonStyle(SongCollectionActionStyle(iconOnly: true))
                 .accessibilityLabel("刷新").help("刷新")
                 .disabled(model.isRefreshing || account.authenticatedAccountID == nil)
-            } tertiary: {
-                PlaylistDisplayLayoutButton(layout: $songLayout)
-            } search: {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    ShortcutSearchField(text: $filter, placeholder: String(localized: "搜索歌单内歌曲"),
-                                        isPlaylistSearch: true)
-                }
-                .padding(.horizontal, 10)
-                .frame(maxWidth: .infinity)
-                .frame(height: 32)
-                .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } extra: {
+                EmptyView()
             }
         }
     }
@@ -136,19 +102,19 @@ struct DailySongsView: View {
     }
 
     private var filteredTracks: [Track] {
-        let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return tracks }
-        return tracks.filter {
-            $0.name.localizedStandardContains(query)
-                || $0.artistNames.localizedStandardContains(query)
-                || $0.album.name.localizedStandardContains(query)
-        }
+        sortOrder.sorted(PlaylistTrackSearch(filter).filtered(tracks))
     }
 
-    private func playCollection() -> Bool {
-        guard !tracks.isEmpty else { return false }
-        player.play(tracks: tracks, source: .daily, context: .daily)
-        return true
+    private func replaceRecommendation(_ rejected: Track, with replacement: Track) {
+        // Updating the cache must retain songs outside the current filter.
+        var updated = tracks
+        guard updated.replaceRecommendation(rejected, with: replacement) else { return }
+        let scope = account.offlineScope, session = account.socialSession
+        Task {
+            guard scope == account.offlineScope, session == account.socialSession else { return }
+            do { try await model.replace(updated) }
+            catch { ToastCenter.shared.show(error.localizedDescription) }
+        }
     }
 
     private func load(force: Bool = false) async {

@@ -137,6 +137,68 @@ struct OfflineArtworkTests {
         #expect(await cache(at: root).image(for: versioned.resizedImageURL(768)!) != nil)
     }
 
+    @Test @MainActor func offlineListReusesDisplayedGridPreview() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".tmp/image-list-preview-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        ArtworkProtocol.state.reset()
+        let versioned = cover + "?name=a%26b#cover%23frame"
+        try seed(versioned.resizedImageURL(400)!, at: root)
+        let cache = cache(at: root)
+        let url = versioned.resizedImageURL(96)!
+        var preview: PlatformImage?
+
+        let result = await cache.image(for: url) { preview = $0 }
+        #expect(result != nil)
+        #expect(result === preview)
+        #expect(cache.cachedImage(for: url) == nil)
+        #expect(ArtworkProtocol.state.requests().count == 1)
+    }
+
+    @Test func listCoverWithEnoughLocalPixelsKeepsOneDiskCopy() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".tmp/image-list-size-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        ArtworkProtocol.state.reset(data: png)
+        let size = 400
+        let context = try #require(CGContext(
+            data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let pixels = try #require(context.makeImage())
+        let source = try #require(NSBitmapImageRep(cgImage: pixels).representation(using: .png, properties: [:]))
+        try seed(cover.resizedImageURL(size)!, at: root, data: source)
+        let cache = cache(at: root)
+        let url = cover.resizedImageURL(96)!
+
+        let result = try #require(await cache.image(for: url))
+        #expect(result.size == NSSize(width: 96, height: 96))
+        #expect(cache.cachedImage(for: url) === result)
+        #expect(ArtworkProtocol.state.requests().isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).count == 1)
+    }
+
+    @Test func failedRequestFindsVariantAddedWhileWaiting() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".tmp/image-late-variant-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        defer { HeldArtworkProtocol.state.finishAll(with: nil) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [HeldArtworkProtocol.self]
+        let cache = ImageCache(directory: root, session: URLSession(configuration: config), offlineArtwork: { _ in nil })
+        let url = cover.resizedImageURL(768)!
+        let request = Task { await cache.image(for: url) { _ in } }
+        for _ in 0..<200 where HeldArtworkProtocol.state.count == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(HeldArtworkProtocol.state.count == 1)
+
+        try seed(cover.resizedImageURL(160)!, at: root)
+        HeldArtworkProtocol.state.finishAll(with: nil)
+        #expect(await request.value != nil)
+        #expect(cache.cachedImage(for: url) == nil)
+    }
+
     @Test func reconnectStillFetchesRequestedResolution() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("kumone-art-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }

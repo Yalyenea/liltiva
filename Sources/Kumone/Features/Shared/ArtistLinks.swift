@@ -23,7 +23,33 @@ struct ArtistLinks: View {
         return result
     }
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if artists.count <= 1 {
+            // A single artist needs one hit target. Rich text would build and
+            // measure an attributed link for every newly visible song.
+            let artist = artists.first
+            let label = Text(verbatim: artist?.name ?? "")
+                .font(font)
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let artist, artist.id > 0, !artist.name.isEmpty {
+                Button { onOpenArtist(artist.id) } label: { label }
+                    .buttonStyle(.plain)
+                    .accessibilityRemoveTraits(.isButton)
+                    .accessibilityAddTraits(.isLink)
+                    .help(artist.name)
+            } else if let artist {
+                label.help(artist.name)
+            } else {
+                label
+            }
+        } else {
+            multipleArtists
+        }
+    }
+
+    private var multipleArtists: some View {
         Text(linkedNames)
             .font(font)
             .foregroundStyle(color)

@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// A music-library page, using the same rows and layout as Recents and Cloud.
 /// Only explicitly retained downloads belong here; automatic caches stay private.
 struct DownloadedMusicView: View {
     var collectionID: String?
     @ObservedObject private var downloads = DownloadManager.shared
-    private let player = PlayerService.shared
     @Environment(\.openDestination) private var openDestination
+    @AppStorage("playlist.songLayout.downloaded") private var songLayout: PlaylistDisplayLayout = .list
+    @AppStorage("playlist.sort.downloaded") private var sortOrder: PlaylistTrackSort = .addedNewestFirst
+    @State private var filter = ""
     @State private var isSelecting = false
     @State private var selectedIDs: Set<Int> = []
     @State private var confirmRemoval = false
@@ -20,45 +21,70 @@ struct DownloadedMusicView: View {
     private var pendingCount: Int { downloads.pendingJobs.count }
 
     var body: some View {
-        let displayed = tracks
-        let visible = !downloads.isReady && downloads.errorMessage == nil ? [] : displayed
-        TrackListScrollView(trackIDs: visible.map(\.id), style: .full, spacing: 14,
-                            playCollection: playCollection) {
-            if isSelecting { selectionHeader(tracks: displayed) } else { header(tracks: displayed) }
-        } rows: { layout in
-            TrackListView(tracks: visible, style: .full, source: .none, selection: isSelecting ? $selectedIDs : nil,
-                          layout: layout)
-                .disabled(isRemoving)
-                .padding(.horizontal, Theme.Layout.contentInset - 10)
+        let tracks = self.tracks
+        let isLoading = !downloads.isReady && downloads.errorMessage == nil
+        let visible = isLoading ? [] : sortOrder.sorted(PlaylistTrackSearch(filter).filtered(tracks))
+        let trackList = TrackListView(tracks: visible, style: .playlistCompact, source: .none,
+                                      selection: isSelecting ? $selectedIDs : nil, offlineOnly: true)
+        PlaylistSongBrowser(layout: songLayout, trackList: trackList) { playAll in
+            SongCollectionPageHeading(
+                title: pageTitle,
+                subtitle: isSelecting ? String(localized: "已选择 \(selectedIDs.count) 首")
+                    : String(localized: "已下载 \(tracks.count) 首"),
+                systemImage: "arrow.down"
+            ) {
+                EmptyView()
+            } actions: {
+                if isSelecting {
+                    // Keep the current search results while the search field is hidden.
+                    selectionActions(tracks: visible)
+                } else {
+                    PlaylistSongActions(playAll: playAll, layout: $songLayout, sortOrder: $sortOrder,
+                                        filter: $filter, hasExtraAction: true) {
+                        downloadQueueButton
+                    } extra: {
+                        selectionToggleButton(tracks: visible)
+                    }
+                }
+            }
+            .padding(.horizontal, Theme.Layout.contentInset)
+            .padding(.top, 16)
+            .padding(.bottom, 14)
         } footer: {
             VStack(alignment: .leading, spacing: 14) {
-                if !downloads.isReady, downloads.errorMessage == nil {
+                if isLoading {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 300)
-                } else if let error = downloads.errorMessage, displayed.isEmpty {
+                } else if let error = downloads.errorMessage, tracks.isEmpty {
                     EmptyStateView(icon: "exclamationmark.triangle", title: "无法读取下载", subtitle: LocalizedStringKey(error))
                         .frame(minHeight: 300)
-                } else if displayed.isEmpty {
+                } else if tracks.isEmpty {
                     EmptyStateView(icon: "arrow.down.circle", title: "还没有下载歌曲")
+                        .frame(minHeight: 300)
+                } else if visible.isEmpty {
+                    EmptyStateView(icon: "magnifyingglass", title: "没有匹配的歌曲")
                         .frame(minHeight: 300)
                 }
                 PlayerClearanceSpacer()
             }
         }
+        .disabled(isRemoving)
         // NavigationStack keeps its previous page behind this destination.
         // Give the music page a surface so transparent scroll content cannot
         // show the previous list through a saved-collection page.
         .background(Platform.windowBackgroundColor)
         .navigationTitle(pageTitle)
         .task { await downloads.start(); await downloads.refreshLibrary() }
-        .onChange(of: displayed.map(\.id)) { ids in
+        .onChange(of: visible.map(\.id)) { ids in
             selectedIDs.formIntersection(ids)
             if ids.isEmpty { isSelecting = false }
         }
         .onChange(of: downloads.accountScope) { _ in
+            filter = ""
             selectedIDs = []
             isSelecting = false
             confirmRemoval = false
             pendingRemoval = []
+            removalScope = nil
         }
         .alert("移除所选的 \(pendingRemoval.count) 首下载？", isPresented: $confirmRemoval) {
             Button("移除下载", role: .destructive) { removeSelection() }
@@ -66,45 +92,35 @@ struct DownloadedMusicView: View {
         } message: { Text("歌曲仍会保留在歌单中。") }
     }
 
-    private func selectionHeader(tracks: [Track]) -> some View {
-        SongCollectionPageHeading(
-            title: pageTitle,
-            subtitle: String(localized: "已选择 \(selectedIDs.count) 首"),
-            systemImage: "arrow.down"
-        ) {
-            EmptyView()
-        } actions: {
-            SongCollectionActionRow {
-                let ids = Set(tracks.map(\.id))
-                let allSelected = !ids.isEmpty && ids.isSubset(of: selectedIDs)
-                Button(allSelected ? String(localized: "取消全选") : String(localized: "全选")) {
-                    selectedIDs = allSelected ? [] : ids
-                }
-                .buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
-                .keyboardShortcut("a", modifiers: .command)
-                .accessibilityIdentifier("select-all-downloads")
-            } secondary: {
-                Button(role: .destructive) {
-                    pendingRemoval = selectedIDs.intersection(tracks.map(\.id))
-                    removalScope = downloads.accountScope
-                    confirmRemoval = true
-                } label: {
-                    Image(systemName: "trash").foregroundStyle(.red)
-                }
-                .buttonStyle(SongCollectionActionStyle(iconOnly: true))
-                .disabled(selectedIDs.isEmpty)
-                .accessibilityLabel("移除下载")
-                .help("移除下载")
-                .accessibilityIdentifier("remove-selected-downloads")
-            } tertiary: {
-                selectionToggleButton(tracks: tracks)
-            } search: {
-                Color.clear
+    private func selectionActions(tracks: [Track]) -> some View {
+        let ids = Set(tracks.map(\.id))
+        let candidates = selectedIDs.intersection(ids)
+        let allSelected = !ids.isEmpty && candidates == ids
+        return SongCollectionActionRow {
+            Button(allSelected ? String(localized: "取消全选") : String(localized: "全选")) {
+                selectedIDs = allSelected ? [] : ids
             }
+            .buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
+            .keyboardShortcut("a", modifiers: .command)
+            .accessibilityIdentifier("select-all-downloads")
+        } secondary: {
+            Button(role: .destructive) {
+                pendingRemoval = candidates
+                removalScope = downloads.accountScope
+                confirmRemoval = true
+            } label: {
+                Image(systemName: "trash").foregroundStyle(.red)
+            }
+            .buttonStyle(SongCollectionActionStyle(iconOnly: true))
+            .disabled(candidates.isEmpty)
+            .accessibilityLabel("移除下载")
+            .help("移除下载")
+            .accessibilityIdentifier("remove-selected-downloads")
+        } tertiary: {
+            selectionToggleButton(tracks: tracks)
+        } search: {
+            Color.clear
         }
-        .disabled(isRemoving)
-        .padding(.horizontal, Theme.Layout.contentInset)
-        .padding(.top, 16)
     }
 
     private func removeSelection() {
@@ -122,28 +138,6 @@ struct DownloadedMusicView: View {
         }
     }
 
-    private func header(tracks: [Track]) -> some View {
-        SongCollectionPageHeading(
-            title: pageTitle,
-            subtitle: String(localized: "已下载 \(tracks.count) 首"),
-            systemImage: "arrow.down"
-        ) {
-            EmptyView()
-        } actions: {
-            SongCollectionActionRow {
-                playAllButton(tracks: tracks)
-            } secondary: {
-                downloadQueueButton
-            } tertiary: {
-                selectionToggleButton(tracks: tracks)
-            } search: {
-                Color.clear
-            }
-        }
-        .padding(.horizontal, Theme.Layout.contentInset)
-        .padding(.top, 16)
-    }
-
     private func selectionToggleButton(tracks: [Track]) -> some View {
         Button {
             selectedIDs = []
@@ -152,7 +146,7 @@ struct DownloadedMusicView: View {
             Image(systemName: isSelecting ? "checkmark" : "checkmark.circle")
         }
         .buttonStyle(SongCollectionActionStyle(iconOnly: true))
-        .disabled(isRemoving || (!isSelecting && tracks.isEmpty))
+        .disabled(!isSelecting && tracks.isEmpty)
         .accessibilityLabel(isSelecting ? String(localized: "完成") : String(localized: "选择"))
         .help(isSelecting ? String(localized: "完成") : String(localized: "选择"))
         .accessibilityIdentifier("select-downloads")
@@ -167,24 +161,6 @@ struct DownloadedMusicView: View {
         .buttonStyle(SongCollectionActionStyle(iconOnly: true))
         .accessibilityLabel("下载任务")
         .help(pendingCount > 0 ? String(localized: "下载任务") + " · \(pendingCount)" : String(localized: "下载任务"))
-    }
-
-    private func playAllButton(tracks: [Track]) -> some View {
-        Button {
-            _ = playCollection()
-        } label: {
-            Label("播放全部", systemImage: "play.fill")
-        }
-        .buttonStyle(SongCollectionActionStyle(prominent: true, width: 128))
-        .collectionPlaybackHint()
-        .disabled(tracks.isEmpty)
-    }
-
-    private func playCollection() -> Bool {
-        let tracks = self.tracks
-        guard !tracks.isEmpty else { return false }
-        player.play(tracks: tracks, source: .none)
-        return true
     }
 }
 
@@ -450,7 +426,6 @@ struct DownloadCollectionButton: View {
     var compact = false
     var usesCollectionStyle = false
     @ObservedObject private var downloads = DownloadManager.shared
-    @ObservedObject private var progress = DownloadManager.shared.progress
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var settings: SettingsManager
     @Environment(\.openLogin) private var openLogin
@@ -463,10 +438,7 @@ struct DownloadCollectionButton: View {
 
     private var collectionJobs: [DownloadJob] { downloads.jobs.filter { $0.owners.contains(owner) } }
     private var downloadedIDs: Set<Int> {
-        downloads.downloadedTrackIDs.intersection(tracks.map(\.id))
-    }
-    private var isComplete: Bool {
-        !tracks.isEmpty && Set(tracks.map(\.id)).count == downloadedIDs.count
+        downloads.downloadedTrackIDs.intersection(tracks.lazy.map(\.id))
     }
     private var removalTitle: String {
         owner.hasPrefix("album:") ? String(localized: "要移除此专辑的所有下载吗？") : String(localized: "要移除此歌单的所有下载吗？")
@@ -474,19 +446,9 @@ struct DownloadCollectionButton: View {
     private var removalAction: String {
         owner.hasPrefix("album:") ? String(localized: "移除专辑下载") : String(localized: "移除歌单下载")
     }
-    private var isActive: Bool { collectionJobs.contains { $0.status.isInProgress } }
-    private var canResume: Bool { collectionJobs.contains { $0.status.canResume && $0.status != .waitingNetwork } }
-    private var fraction: Double? {
-        let ids = Set(tracks.map(\.id))
-        guard !ids.isEmpty else { return nil }
-        let jobs = Dictionary(collectionJobs.map { ($0.track.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let saved = downloadedIDs
-        let total = ids.reduce(0.0) { sum, id in
-            sum + (jobs[id].flatMap { progress.fraction(for: $0) } ?? (saved.contains(id) ? 1 : 0))
-        }
-        return total > 0 ? total / Double(ids.count) : nil
-    }
-    private var title: String {
+    private func isResumable(_ job: DownloadJob) -> Bool { job.status.canResume && job.status != .waitingNetwork }
+
+    private func title(isActive: Bool, canResume: Bool, isComplete: Bool) -> String {
         if isActive || isSubmitting { return String(localized: "停止下载") }
         if canResume { return String(localized: "继续下载") }
         if isComplete { return removalAction }
@@ -494,11 +456,23 @@ struct DownloadCollectionButton: View {
     }
 
     var body: some View {
-        Button(action: activate) {
-            DownloadButtonIcon(isActive: isActive || isSubmitting, isComplete: isComplete && !canResume && !isActive,
-                               progress: fraction, size: compact && !usesCollectionStyle ? 21 : 19,
-                               symbolSize: compact && !usesCollectionStyle ? 16 : 14,
-                               completedSymbol: "checkmark")
+        let jobs = collectionJobs
+        let ids = Set(tracks.lazy.map(\.id))
+        let saved = downloads.downloadedTrackIDs.intersection(ids)
+        let isActive = jobs.contains { $0.status.isInProgress }
+        let canPause = isActive && jobs.contains { [.queued, .resolving, .downloading, .waitingNetwork].contains($0.status) }
+        let canResume = jobs.contains(where: isResumable)
+        let hasDownloads = !saved.isEmpty
+        let isComplete = !ids.isEmpty && ids.count == saved.count
+        let title = title(isActive: isActive, canResume: canResume, isComplete: isComplete)
+        let fraction = isActive || isSubmitting
+            ? CollectionDownloadFraction(ids: ids, saved: saved, jobs: jobs, progress: downloads.progress)
+            : nil
+        return Button(action: activate) {
+            CollectionDownloadIcon(isActive: isActive || isSubmitting, isComplete: isComplete && !canResume && !isActive,
+                                   fraction: fraction, progress: downloads.progress,
+                                   size: compact && !usesCollectionStyle ? 21 : 19,
+                                   symbolSize: compact && !usesCollectionStyle ? 16 : 14)
                 .foregroundStyle(Theme.accent)
                 .frame(width: usesCollectionStyle ? 32 : compact ? 38 : 34,
                        height: usesCollectionStyle ? 32 : compact ? 38 : 34)
@@ -523,7 +497,7 @@ struct DownloadCollectionButton: View {
             pendingRemoval = []
         }
         .contextMenu {
-            if collectionJobs.contains(where: { [.queued, .resolving, .downloading, .waitingNetwork].contains($0.status) }) {
+            if canPause {
                 Button("暂停下载") {
                     Task { [scope = downloads.accountScope] in
                         guard downloads.accountScope == scope else { return }
@@ -550,7 +524,7 @@ struct DownloadCollectionButton: View {
                     }
                 }
             }
-            if !downloadedIDs.isEmpty {
+            if hasDownloads {
                 Button(removalAction, role: .destructive) { requestRemoval() }
             }
             Button("下载任务") { openDestination(.downloadTasks) }
@@ -559,7 +533,13 @@ struct DownloadCollectionButton: View {
 
     private func activate() {
         guard !isSubmitting, !isRemoving else { return }
-        if !isActive && !canResume && isComplete { requestRemoval(); return }
+        let jobs = collectionJobs
+        let isActive = jobs.contains { $0.status.isInProgress }
+        if !isActive && !jobs.contains(where: isResumable) && !tracks.isEmpty
+            && tracks.allSatisfy({ downloads.downloadedTrackIDs.contains($0.id) }) {
+            requestRemoval()
+            return
+        }
         guard account.isLoggedIn else { openLogin(); return }
         if isActive {
             isSubmitting = true
@@ -602,5 +582,56 @@ struct DownloadCollectionButton: View {
             pendingRemoval = []
             if !succeeded { ToastCenter.shared.show(String(localized: "部分下载未能移除，请重试")) }
         }
+    }
+}
+
+@MainActor
+private struct CollectionDownloadFraction {
+    private let trackCount: Int
+    private let fixedTotal: Double
+    private var transfers: [(job: DownloadJob, saved: Double)] = []
+
+    init(ids: Set<Int>, saved: Set<Int>, jobs: [DownloadJob], progress: DownloadProgress) {
+        trackCount = ids.count
+        var savedWithoutJobs = saved.count
+        var fixedJobTotal = 0.0
+        var seen: Set<Int> = []
+        for job in jobs {
+            let id = job.track.id
+            // Jobs are newest first, so each song uses the collection's newest job.
+            guard ids.contains(id), seen.insert(id).inserted else { continue }
+            let isSaved = saved.contains(id)
+            let savedValue = isSaved ? 1.0 : 0.0
+            if isSaved { savedWithoutJobs -= 1 }
+            // Queued and finished jobs contribute once. Only a live attempt can change between catalog updates.
+            if job.attempt != nil && [.resolving, .downloading, .waitingNetwork].contains(job.status) {
+                transfers.append((job, savedValue))
+            } else {
+                fixedJobTotal += progress.fraction(for: job) ?? savedValue
+            }
+        }
+        fixedTotal = Double(savedWithoutJobs) + fixedJobTotal
+    }
+
+    func value(using progress: DownloadProgress) -> Double? {
+        let total = transfers.reduce(fixedTotal) { total, entry in
+            total + (progress.fraction(for: entry.job) ?? entry.saved)
+        }
+        return total > 0 ? total / Double(trackCount) : nil
+    }
+}
+
+private struct CollectionDownloadIcon: View {
+    let isActive: Bool
+    let isComplete: Bool
+    let fraction: CollectionDownloadFraction?
+    @ObservedObject var progress: DownloadProgress
+    let size: CGFloat
+    let symbolSize: CGFloat
+
+    var body: some View {
+        // Keep the icon's identity stable so its completion transition still runs.
+        DownloadButtonIcon(isActive: isActive, isComplete: isComplete, progress: fraction?.value(using: progress),
+                           size: size, symbolSize: symbolSize, completedSymbol: "checkmark")
     }
 }

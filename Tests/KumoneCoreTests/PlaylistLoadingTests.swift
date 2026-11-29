@@ -164,6 +164,34 @@ import Testing
         #expect(resumed.tracks.map(\.id) == ids && resumed.canDownloadAll)
     }
 
+    @Test(arguments: [false, true])
+    func interruptionBetweenCheckpointsPersistsAcceptedPages(cancelled: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PlaylistSnapshotStore(directory: root), gate = PlaylistGate()
+        defer { gate.open() }
+        let ids = Array(1...1501)
+        let first = try response(ids: ids, loaded: [1])
+        let model = PlaylistContent(playlistID: 1, snapshots: store, accountScope: { "a" },
+            detailLoader: { _ in first }, tracksLoader: { chunk in
+                if chunk.first == 1002 {
+                    await gate.wait()
+                    if !cancelled { throw URLError(.networkConnectionLost) }
+                }
+                return .init(songs: try response(ids: chunk, loaded: chunk).playlist.tracks, privileges: [])
+            })
+        let request = Task { await model.load() }
+        for _ in 0..<200 where !gate.entered { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(gate.entered)
+        if cancelled { request.cancel() }
+        gate.open()
+        await request.value
+        let reopened = PlaylistSnapshotStore(directory: root)
+        let saved = await reopened.load(id: 1, scope: "a")
+        #expect(saved?.detail.tracks.map(\.id) == Array(1...1001))
+        #expect(saved?.detail.trackCount == ids.count)
+    }
+
     @Test func savedPlaylistAppearsBeforeRefreshAndSurvivesARefreshFailure() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("kumone-playlist-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }

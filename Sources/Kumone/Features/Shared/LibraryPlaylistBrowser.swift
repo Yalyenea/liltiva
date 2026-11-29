@@ -101,7 +101,9 @@ struct LibraryPlaylistBrowser: View {
             .buttonStyle(.interactiveCard)
         case .list:
             HStack(spacing: 4) {
-                PlaylistCardLink(preview: .init(playlist)) { coverURL in
+                // The 36-point row needs only a Retina thumbnail. Navigation
+                // can reuse these pixels until the detail header loads its cover.
+                PlaylistCardLink(preview: .init(playlist, coverPixels: 80)) { coverURL in
                     HStack(spacing: 10) {
                         CachedAsyncImage(url: coverURL)
                             .frame(width: 36, height: 36)

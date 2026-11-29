@@ -166,6 +166,15 @@ struct PlaylistDetail: Codable, Hashable {
         specialType = summary.specialType
         updateTime = 0
     }
+
+    func hasCompleteMembership(for tracks: [Track]) -> Bool {
+        guard trackIds.count == trackCount else { return false }
+        let membership = trackIds.lazy.map(\.id)
+        let loaded = tracks.lazy.map(\.id)
+        // The loader preserves playlist order. Older or reordered snapshots
+        // may still hold all the same tracks and count as complete.
+        return loaded.elementsEqual(membership) || Set(loaded) == Set(membership)
+    }
 }
 
 // MARK: - Album / Artist

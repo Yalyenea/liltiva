@@ -199,12 +199,10 @@ struct TrackRow: View {
 
     private var gridCard: some View {
         let reason = unavailableReason
-        return VStack(alignment: .leading, spacing: 6) {
-            // Let the grid column establish a square before loading any pixels.
+        return TrackGridCardLayout(hasTrailingText: trailingText != nil) {
             Color.clear
-                .aspectRatio(1, contentMode: .fit)
                 .overlay {
-                    CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(400), animated: false) {
+                    CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(400), animated: false, releasesOnDisappear: true) {
                         Rectangle().fill(.primary.opacity(0.06))
                             .overlay {
                                 Image(systemName: "music.note")
@@ -226,12 +224,14 @@ struct TrackRow: View {
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if reason == nil {
-                        PlayOverlayButton(visible: isHovering, size: 30, action: playSelectedTrack)
+                    if reason == nil && isHovering {
+                        PlayOverlayButton(visible: true, size: 30, action: playSelectedTrack)
                             .accessibilityLabel("播放")
                             .padding(7)
+                            .transition(.scale(scale: 0.7).combined(with: .opacity))
                     }
                 }
+                .animation(AppAnimation.spring, value: isHovering)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     if isCurrent && player.isPlaying {
@@ -243,6 +243,12 @@ struct TrackRow: View {
                     songTitle
                 }
                 artistLinks
+                if let trailingText {
+                    Text(trailingText)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
@@ -269,7 +275,8 @@ struct TrackRow: View {
 
     private var artworkImage: some View {
         let size: CGFloat = isCompactPlaylist ? 32 : 42
-        return CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(96), animated: false)
+        let pixels = isCompactPlaylist ? 64 : 96
+        return CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(pixels), animated: false)
             .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
     }
@@ -403,6 +410,29 @@ struct TrackRow: View {
     }
 }
 
+private struct TrackGridCardLayout: Layout {
+    let hasTrailingText: Bool
+
+    private let artworkSpacing: CGFloat = 6
+    // Title and artist each occupy one line. Recent plays can add one more.
+    private var metadataHeight: CGFloat { hasTrailingText ? 49 : 34 }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        // The lazy grid can measure a row without shaping its titles and
+        // artist links or constructing the layout for the artwork.
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? Theme.Layout.cardSize
+        return CGSize(width: width, height: width + artworkSpacing + metadataHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, anchor: .topLeading,
+                         proposal: ProposedViewSize(width: bounds.width, height: bounds.width))
+        subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + bounds.width + artworkSpacing),
+                         anchor: .topLeading,
+                         proposal: ProposedViewSize(width: bounds.width, height: metadataHeight))
+    }
+}
+
 // MARK: - Track list
 
 struct TrackListView: View {
@@ -428,8 +458,7 @@ struct TrackListView: View {
     var onRecommendationReduced: ((Track, Track) -> Void)?
     var selection: Binding<Set<Int>>?
     var layout: Layout = .stack
-    /// Search results may show a subset while playing from the full collection.
-    var playbackQueue: [Track]?
+    var trailingText: ((Int) -> String?)?
     /// An offline-filtered collection has already checked every row against the local audio index.
     var offlineOnly = false
 
@@ -447,8 +476,14 @@ struct TrackListView: View {
             // ForEach here would discard the entire row graph on every reuse.
             row(at: index)
         case .gridItem(let index):
-            trackRow(at: index, isGridCard: true)
+            row(at: index, isGridCard: true)
         }
+    }
+
+    func withLayout(_ layout: Layout) -> Self {
+        var list = self
+        list.layout = layout
+        return list
     }
 
     private func rows(in range: Range<Int>) -> some View {
@@ -465,22 +500,22 @@ struct TrackListView: View {
             index: style == .albumTrack ? (track.trackNo > 0 ? track.trackNo : index + 1) : index + 1,
             totalCount: tracks.count,
             style: style,
-            playability: playability(of: track),
+            playability: playability(of: track, in: account),
             isGridCard: isGridCard,
+            trailingText: trailingText?(index),
             removableFromPlaylistID: removableFromPlaylistID,
             onRemoved: { onRemoved?(track) },
             onRecommendationReduced: recommendationContext == nil || recommendationHandler == nil
                 ? nil
                 : { replacement in recommendationHandler?(track, replacement) }
         ) {
-            player.play(tracks: playableTracks, source: source, startAt: track,
-                        context: context, preferLocalAudio: offlineOnly)
+            play(in: account, startAt: track)
         }
     }
 
-    private func row(at index: Int) -> some View {
+    private func row(at index: Int, isGridCard: Bool = false) -> some View {
         let track = tracks[index]
-        let row = trackRow(at: index)
+        let row = trackRow(at: index, isGridCard: isGridCard)
         return VStack(spacing: 0) {
             if let selection {
                 let selected = selection.wrappedValue.contains(track.id)
@@ -506,12 +541,21 @@ struct TrackListView: View {
         }
     }
 
-    private var playableTracks: [Track] {
-        let queue = playbackQueue ?? tracks
-        return offlineOnly ? queue : queue.filter { playability(of: $0) == .playable }
+    func canPlay(in account: AccountStore) -> Bool {
+        selection == nil && tracks.contains { playability(of: $0, in: account) == .playable }
     }
 
-    private func playability(of track: Track) -> TrackPlayability {
+    @discardableResult
+    func play(in account: AccountStore, startAt track: Track? = nil) -> Bool {
+        // Bulk playback and individual rows use the same visible, ordered tracks.
+        guard selection == nil else { return false }
+        let queue = offlineOnly ? tracks : tracks.filter { playability(of: $0, in: account) == .playable }
+        guard !queue.isEmpty, track.map({ selected in queue.contains { $0.id == selected.id } }) ?? true else { return false }
+        player.play(tracks: queue, source: source, startAt: track, context: context, preferLocalAudio: offlineOnly)
+        return true
+    }
+
+    private func playability(of track: Track, in account: AccountStore) -> TrackPlayability {
         // Read, not observed: each row watches its own download state, so a
         // transfer elsewhere must not rebuild the whole list.
         if offlineOnly || DownloadManager.shared.offlineTracksByID[track.id] != nil { return .playable }

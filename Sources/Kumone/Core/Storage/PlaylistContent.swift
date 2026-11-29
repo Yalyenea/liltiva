@@ -4,9 +4,14 @@ import Foundation
 @MainActor
 final class PlaylistContent: ObservableObject {
     let playlistID: Int
-    @Published var detail: PlaylistDetail?
+    @Published var detail: PlaylistDetail? {
+        didSet { completeMembership = nil }
+    }
     @Published var tracks: [Track] = [] {
-        didSet { orderedTracks = sortOrder.sorted(tracks) }
+        didSet {
+            completeMembership = nil
+            orderedTracks = sortOrder.sorted(tracks)
+        }
     }
     @Published var sortOrder: PlaylistTrackSort = .addedNewestFirst {
         didSet {
@@ -18,12 +23,20 @@ final class PlaylistContent: ObservableObject {
             }
         }
     }
-    private(set) var orderedTracks: [Track] = []
+    private var orderedTracks: [Track] = [] {
+        didSet { lastFilterResult = nil }
+    }
+    private var completeMembership: Bool?
+    // Keep just the current projection. Header and layout updates can reuse it
+    // until the track order, search text, or offline membership changes.
+    private var lastFilterResult: (availableIDs: Set<Int>?, tracks: [Track])?
     @Published var privileges: [Int: TrackPrivilege] = [:]
     @Published var isLoading = true
     @Published var isLoadingMore = false
     @Published var errorMessage: String?
-    @Published var filter = ""
+    @Published var filter = "" {
+        didSet { if oldValue != filter { lastFilterResult = nil } }
+    }
     private(set) var loadedScope: String?
     private var reducedRecommendationIDs: Set<Int> = []
     private var recommendationReplacements: [Int: Track] = [:]
@@ -56,7 +69,10 @@ final class PlaylistContent: ObservableObject {
 
     var canDownloadAll: Bool {
         guard let detail, !isLoading, !isLoadingMore, !tracks.isEmpty else { return false }
-        return detail.trackIds.count == detail.trackCount && Set(tracks.map(\.id)) == Set(detail.trackIds.map(\.id))
+        if let completeMembership { return completeMembership }
+        let complete = detail.hasCompleteMembership(for: tracks)
+        completeMembership = complete
+        return complete
     }
 
     var filteredTracks: [Track] {
@@ -64,14 +80,18 @@ final class PlaylistContent: ObservableObject {
     }
 
     func filteredTracks(availableIDs: Set<Int>?) -> [Track] {
-        let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard availableIDs != nil || !query.isEmpty else { return orderedTracks }
-        return orderedTracks.filter { track in
-            if let availableIDs, !availableIDs.contains(track.id) { return false }
-            return query.isEmpty || track.name.localizedStandardContains(query)
-                || track.artistNames.localizedStandardContains(query)
-                || track.album.name.localizedStandardContains(query)
+        if let lastFilterResult, lastFilterResult.availableIDs == availableIDs { return lastFilterResult.tracks }
+        let search = PlaylistTrackSearch(filter)
+        guard availableIDs != nil || !search.isEmpty else {
+            lastFilterResult = nil
+            return orderedTracks
         }
+        let result = orderedTracks.filter { track in
+            if let availableIDs, !availableIDs.contains(track.id) { return false }
+            return search.matches(track)
+        }
+        lastFilterResult = (availableIDs, result)
+        return result
     }
 
     func load(allowNetwork: Bool = true, summary: PlaylistSummary? = nil, background: Bool = false) async {
@@ -93,7 +113,8 @@ final class PlaylistContent: ObservableObject {
         defer { if generation == loadGeneration { isLoading = false; isLoadingMore = false } }
         // Without an account scope (the profile is still loading, or failed to)
         // there is no snapshot to read or write; the network still answers.
-        if let scope, let snapshots, let saved = await snapshots.load(id: playlistID, scope: scope) {
+        if let scope, let snapshots,
+           let saved = await snapshots.load(id: playlistID, scope: scope, cacheResult: !background) {
             guard valid(generation, scope: scope) else { return }
             let saved = applyingRecommendations(to: saved)
             detail = saved.detail
@@ -142,7 +163,7 @@ final class PlaylistContent: ObservableObject {
             let ids = Set(loaded.trackIds.map(\.id))
             merge(privileges: response.privileges, retaining: ids)
             isLoading = false
-            await save(scope: scope, token: token)
+            await save(snapshotForPersistence(), scope: scope, token: token)
             try await loadRemainingTracks(generation: generation, scope: scope, token: token, background: background)
         } catch {
             guard await current(generation, scope: scope, token: token, background: background) else { return }
@@ -156,17 +177,33 @@ final class PlaylistContent: ObservableObject {
         isLoadingMore = true
         let loadedIDs = Set(tracks.map(\.id))
         let remaining = detail.trackIds.map(\.id).filter { !loadedIDs.contains($0) && !reducedRecommendationIDs.contains($0) }
-        for chunk in stride(from: 0, to: remaining.count, by: 500)
-            .map({ Array(remaining.dropFirst($0).prefix(500)) }) {
-            guard await current(generation, scope: scope, token: token, background: background) else { return }
-            let response = try await tracksLoader(chunk)
-            guard await current(generation, scope: scope, token: token, background: background) else { return }
-            let known = Dictionary((tracks + response.songs).map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-            tracks = (self.detail?.trackIds ?? []).compactMap { known[$0.id] }
-                .filter { !reducedRecommendationIDs.contains($0.id) && !removedTrackIDs.contains($0.id) }
-            merge(privileges: response.privileges)
-            await save(scope: scope, token: token)
+        let pageSize = 500
+        var pending: PlaylistSnapshot?
+        // Each checkpoint writes the whole snapshot. Space them out as the
+        // snapshot grows, and flush the most recent accepted page when done.
+        var checkpointPage = 1
+        do {
+            for (page, start) in stride(from: 0, to: remaining.count, by: pageSize).enumerated() {
+                guard await current(generation, scope: scope, token: token, background: background) else { break }
+                let end = min(start + pageSize, remaining.count)
+                let response = try await tracksLoader(Array(remaining[start..<end]))
+                guard await current(generation, scope: scope, token: token, background: background) else { break }
+                let known = Dictionary((tracks + response.songs).map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+                tracks = (self.detail?.trackIds ?? []).compactMap { known[$0.id] }
+                    .filter { !reducedRecommendationIDs.contains($0.id) && !removedTrackIDs.contains($0.id) }
+                merge(privileges: response.privileges)
+                if token != nil { pending = snapshotForPersistence() }
+                if page + 1 == checkpointPage {
+                    await save(pending, scope: scope, token: token)
+                    pending = nil
+                    checkpointPage *= 4
+                }
+            }
+        } catch {
+            await save(pending, scope: scope, token: token)
+            throw error
         }
+        await save(pending, scope: scope, token: token)
     }
 
     private func valid(_ generation: Int, scope: String?) -> Bool {
@@ -182,10 +219,17 @@ final class PlaylistContent: ObservableObject {
         return valid(generation, scope: scope)
     }
 
-    private func save(scope: String?, token: UUID?) async {
-        guard let snapshots, let scope, let token, var detail, scope == accountScope(), !Task.isCancelled else { return }
+    private func snapshotForPersistence() -> PlaylistSnapshot? {
+        guard var detail else { return nil }
         detail.tracks = tracks
-        try? await snapshots.save(.init(detail: detail, privileges: privileges), scope: scope, token: token)
+        return PlaylistSnapshot(detail: detail, privileges: privileges)
+    }
+
+    private func save(_ snapshot: PlaylistSnapshot?, scope: String?, token: UUID?) async {
+        // The captured value belonged to this refresh when accepted. The
+        // store's token also guards a final flush after cancellation.
+        guard let snapshots, let scope, let token, let snapshot else { return }
+        try? await snapshots.save(snapshot, scope: scope, token: token)
     }
 
     private func merge(privileges list: [TrackPrivilege]?, retaining ids: Set<Int>? = nil) {

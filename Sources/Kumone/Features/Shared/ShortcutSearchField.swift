@@ -134,11 +134,27 @@ struct TrackActivationTarget: NSViewRepresentable {
     func makeNSView(context: Context) -> Target { Target() }
     func updateNSView(_ target: Target, context: Context) {
         target.activate = context.environment.isEnabled ? activate : nil
-        if let grid = context.environment.playlistGridResponder, let id = context.environment.playlistGridTrackID {
-            grid.register(target, for: id)
-        }
+        target.bind(to: context.environment.playlistGridResponder, trackID: context.environment.playlistGridTrackID)
+    }
+    static func dismantleNSView(_ target: Target, coordinator: ()) {
+        target.bind(to: nil, trackID: nil)
+        target.activate = nil
     }
     final class Target: NSView {
         var activate: (() -> Void)?
+        private weak var grid: PlaylistGridResponder?
+        private var trackID: Int?
+
+        func bind(to grid: PlaylistGridResponder?, trackID: Int?) {
+            if self.grid !== grid || self.trackID != trackID {
+                // The hosting view can be reused for a different song or a table row.
+                if let previousGrid = self.grid, let previousID = self.trackID {
+                    previousGrid.unregister(self, for: previousID)
+                }
+                self.grid = grid
+                self.trackID = trackID
+            }
+            if let grid, let trackID { grid.register(self, for: trackID) }
+        }
     }
 }

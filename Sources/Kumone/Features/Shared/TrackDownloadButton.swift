@@ -7,7 +7,6 @@ struct TrackDownloadButton: View {
 
     @ObservedObject private var state: TrackDownloadState
     @EnvironmentObject private var account: AccountStore
-    @EnvironmentObject private var settings: SettingsManager
     @Environment(\.openLogin) private var openLogin
     @State private var isSubmitting = false
     @State private var confirmRemoval = false
@@ -33,6 +32,18 @@ struct TrackDownloadButton: View {
         return String(localized: "下载")
     }
     var body: some View {
+        if showsControl || confirmRemoval {
+            control
+        } else {
+            // Idle rows reserve the same width without constructing a button,
+            // progress observer, context menu and alert for an invisible action.
+            Color.clear.frame(width: 24, height: 24)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var control: some View {
         Button(action: activate) {
             TrackDownloadButtonIcon(isActive: isActive || isSubmitting, isComplete: isDownloaded && status == nil,
                                     showsFraction: isActive, progress: state.progress)
@@ -42,9 +53,6 @@ struct TrackDownloadButton: View {
         }
         .buttonStyle(.pressable)
         .noFocusRing()
-        .opacity(showsControl ? 1 : 0)
-        .allowsHitTesting(showsControl)
-        .accessibilityHidden(!showsControl)
         .disabled(isSubmitting || isRemoving)
         .accessibilityLabel(title)
         .accessibilityHint(track.name)

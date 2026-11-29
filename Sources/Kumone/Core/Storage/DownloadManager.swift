@@ -86,16 +86,24 @@ final class DownloadManager: ObservableObject {
     private(set) var offlineTracksByID: [Int: OfflineLibraryTrack] = [:]
     /// Songs the platform's song cache can play without the network. Downloads
     /// know nothing about the cache, but a row offline needs one answer.
-    @Published private(set) var cachedTrackIDs: Set<Int> = []
+    @Published private(set) var cachedTrackIDs: Set<Int> = [] {
+        didSet { playableTrackIDs = nil }
+    }
     // A verified file is playable even when its display metadata is still being fetched.
-    private var verifiedDownloadIDs: Set<Int> = []
+    private var verifiedDownloadIDs: Set<Int> = [] {
+        didSet { playableTrackIDs = nil }
+    }
+    private var playableTrackIDs: Set<Int>?
     private var availabilityRevision = 0
     private var cacheScanID = 0
     private var cacheObservation: Task<Void, Never>?
 
     func offlinePlayableTrackIDs(for scope: String?) -> Set<Int> {
         guard let scope, scope == accountScope else { return cachedTrackIDs }
-        return cachedTrackIDs.union(verifiedDownloadIDs)
+        if let playableTrackIDs { return playableTrackIDs }
+        let ids = cachedTrackIDs.union(verifiedDownloadIDs)
+        playableTrackIDs = ids
+        return ids
     }
     private(set) var jobsByTrackID: [Int: DownloadJob] = [:]
     private(set) var pendingJobsByTrackID: [Int: DownloadJob] = [:]
