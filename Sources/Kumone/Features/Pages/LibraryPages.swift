@@ -12,15 +12,18 @@ struct RecentsView: View {
     @Environment(\.locale) private var locale
 
     var body: some View {
-        let records = self.records
-        let matching = PlaylistTrackSearch(filter).filtered(records, by: \.song)
-        let displayed = sortOrder.sorted(matching, by: \.song)
+        OrderedPlaylistEntries(entries: records, order: sortOrder, track: { $0.song }) { ordered, sorting in
+            page(displayed: PlaylistTrackSearch(filter).filtered(ordered, by: \.song), sorting: sorting)
+        }
+    }
+
+    private func page(displayed: [RecentPlay], sorting: Bool) -> some View {
         let timeStyle = Date.RelativeFormatStyle(presentation: .named, locale: locale)
         let trackList = TrackListView(tracks: displayed.map(\.song), style: .playlistCompact, context: .recents,
                                       trailingText: { index in
                                           displayed[index].playedAt.map { min($0, .now).formatted(timeStyle) }
                                       })
-        PlaylistSongBrowser(layout: songLayout, trackList: trackList) { playAll in
+        return PlaylistSongBrowser(layout: songLayout, trackList: trackList) { playAll in
             VStack(alignment: .leading, spacing: 14) {
                 SongCollectionPageHeading(title: String(localized: "最近播放"), systemImage: "clock") {
                     EmptyView()
@@ -36,13 +39,11 @@ struct RecentsView: View {
                         EmptyView()
                     }
                 }
-                .padding(.horizontal, Theme.Layout.contentInset)
-                .padding(.top, 16)
-                .padding(.bottom, 14)
+                .songCollectionHeaderPadding()
             }
         } footer: {
             VStack(alignment: .leading, spacing: 14) {
-                if model.isLoading {
+                if model.isLoading || sorting {
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: 300)
                 } else if let error = model.error, model.value == nil {
@@ -95,9 +96,19 @@ struct CloudView: View {
     @AppStorage("playlist.songLayout.cloud") private var songLayout: PlaylistDisplayLayout = .list
     @AppStorage("playlist.sort.cloud") private var sortOrder: PlaylistTrackSort = .addedNewestFirst
 
+    private struct OrderRequest: Equatable {
+        let revision: Int
+        let sort: PlaylistTrackSort
+    }
+
+    private var currentScope: Bool {
+        model.matchesAccount(scope: account.offlineScope, session: account.socialSession)
+    }
+
     var body: some View {
-        let currentScope = model.loadedScope == account.offlineScope
-        let displayed = currentScope ? model.tracks(matching: filter, sort: sortOrder) : []
+        let request = currentScope ? OrderRequest(revision: model.displayRevision, sort: sortOrder) : nil
+        let results = currentScope ? model.tracks(matching: filter, sort: sortOrder) : []
+        let displayed = results ?? []
         let trackList = TrackListView(tracks: displayed, style: .playlistCompact, source: .cloud, context: .cloud)
         PlaylistSongBrowser(layout: songLayout, trackList: trackList) { playAll in
             VStack(alignment: .leading, spacing: 14) {
@@ -123,13 +134,11 @@ struct CloudView: View {
                         EmptyView()
                     }
                 }
-                .padding(.horizontal, Theme.Layout.contentInset)
-                .padding(.top, 16)
-                .padding(.bottom, 14)
+                .songCollectionHeaderPadding()
             }
         } footer: {
             VStack(alignment: .leading, spacing: 14) {
-                if model.isLoading {
+                if model.isLoading || results == nil {
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: 300)
                 } else if let message = model.errorMessage, model.snapshot == nil {
@@ -157,12 +166,15 @@ struct CloudView: View {
         .navigationTitle("音乐云盘")
         // The shared snapshot stays available for playback after leaving the page.
         .onDisappear { model.discardDisplayedTracks() }
+        .task(id: request) {
+            if let request { await model.prepareOrdering(request.sort, revision: request.revision) }
+        }
         .onChange(of: account.authenticatedAccountID) { _, _ in filter = "" }
         .task(id: account.socialSession) { await model.load() }
     }
 
     private var sizeInfo: String? {
-        guard model.loadedScope == account.offlineScope,
+        guard currentScope,
               let size = model.snapshot?.size, let max = model.snapshot?.maxSize, max > 0 else { return nil }
         let used = String(format: "%.1f", Double(size) / 1_073_741_824)
         let total = String(format: "%.0f", Double(max) / 1_073_741_824)

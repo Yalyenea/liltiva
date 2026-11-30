@@ -395,7 +395,7 @@ private struct UserRankingView: View {
                 ForEach(Array(records.enumerated()), id: \.element.song.id) { index, record in
                     TrackRow(track: record.song, index: index + 1, totalCount: records.count,
                              style: .compact, trailingText: String(localized: "\(record.playCount) 次")) {
-                        PlayerService.shared.play(tracks: records.map(\.song), source: .none, startAt: record.song)
+                        PlayerService.shared.play(tracks: records.map(\.song), source: .none, startAt: index)
                     }
                 }
             }

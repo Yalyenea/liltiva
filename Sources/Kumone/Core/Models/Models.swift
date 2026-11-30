@@ -167,13 +167,43 @@ struct PlaylistDetail: Codable, Hashable {
         updateTime = 0
     }
 
+    mutating func removeTracks(_ ids: Set<Int>) {
+        guard !ids.isEmpty else { return }
+        let previousCount = trackIds.count
+        let previousLoadedCount = tracks.count
+        let removedCount: Int
+        if ids.count == 1 {
+            trackIds.removeAll { ids.contains($0.id) }
+            tracks.removeAll { ids.contains($0.id) }
+            removedCount = max(previousCount - trackIds.count, previousLoadedCount - tracks.count)
+        } else {
+            // A truncated legacy response can represent different removed
+            // songs in its ID and detail arrays. Count their per-song union.
+            var counts: [Int: (membership: Int, loaded: Int)] = [:]
+            trackIds.removeAll {
+                guard ids.contains($0.id) else { return false }
+                counts[$0.id, default: (0, 0)].membership += 1
+                return true
+            }
+            tracks.removeAll {
+                guard ids.contains($0.id) else { return false }
+                counts[$0.id, default: (0, 0)].loaded += 1
+                return true
+            }
+            removedCount = counts.values.reduce(0) { $0 + max($1.membership, $1.loaded) }
+        }
+        trackCount = max(0, trackCount - removedCount)
+    }
+
     func hasCompleteMembership(for tracks: [Track]) -> Bool {
         guard trackIds.count == trackCount else { return false }
         let membership = trackIds.lazy.map(\.id)
         let loaded = tracks.lazy.map(\.id)
-        // The loader preserves playlist order. Older or reordered snapshots
-        // may still hold all the same tracks and count as complete.
-        return loaded.elementsEqual(membership) || Set(loaded) == Set(membership)
+        if loaded.elementsEqual(membership) { return true }
+        // Keep set equality for reordered snapshots and repeated song IDs.
+        let loadedIDs = Set(loaded)
+        guard membership.allSatisfy(loadedIDs.contains) else { return false }
+        return loadedIDs.isSubset(of: membership)
     }
 }
 
@@ -498,7 +528,7 @@ struct PlayRecordItem: Codable, Hashable {
     }
 }
 
-struct RecentPlay: Codable {
+struct RecentPlay: Codable, Equatable {
     let song: Track
     private let playTime: Int64?
 
@@ -517,6 +547,14 @@ struct RecentPlay: Codable {
 // MARK: - Formatting helpers
 
 enum Formatters {
+    @MainActor private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = .autoupdatingCurrent
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
     private static var usesChineseUnits: Bool {
         Locale.current.language.languageCode?.identifier == "zh"
     }
@@ -557,12 +595,9 @@ enum Formatters {
         return String(localized: "\(total / 60) 分钟")
     }
 
-    static func date(fromMS ms: Int) -> String {
+    @MainActor static func date(fromMS ms: Int) -> String {
         guard ms > 0 else { return "" }
-        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd"
-        return fmt.string(from: date)
+        return dateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(ms) / 1000))
     }
 }
 

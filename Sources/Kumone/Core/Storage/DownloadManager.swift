@@ -1,11 +1,80 @@
 import Combine
 import Foundation
 import Network
+import Observation
+
+@MainActor @Observable
+final class DownloadAvailability {
+    // A metered path can change transfer policy without changing connectivity.
+    fileprivate(set) var isConnected: Bool?
+    fileprivate(set) var offlineRevision = 0
+}
+
+@MainActor @Observable
+final class DownloadLibrary {
+    struct Content {
+        let revision: Int
+        let tracks: [Track]
+        let trackIDs: Set<Int>
+
+        func songs(in collection: DownloadCollection) -> [Track] {
+            var seen: Set<Int> = []
+            return collection.tracks.filter { trackIDs.contains($0.id) && seen.insert($0.id).inserted }
+        }
+    }
+
+    private(set) var content = Content(revision: 0, tracks: [], trackIDs: [])
+    private(set) var collections: [DownloadCollection] = []
+    fileprivate(set) var accountScope: String?
+    fileprivate(set) var isReady = false
+    fileprivate(set) var errorMessage: String?
+    fileprivate(set) var pendingCount = 0
+
+    fileprivate func updateTracks(_ tracks: [Track]) {
+        guard tracks != content.tracks else { return }
+        content = Content(revision: content.revision + 1, tracks: tracks,
+                          trackIDs: Set(tracks.lazy.map(\.id)))
+    }
+
+    fileprivate func updateCollections(_ collections: [DownloadCollection]) {
+        if collections != self.collections { self.collections = collections }
+    }
+
+    func collection(id: String) -> DownloadCollection? {
+        collections.first { $0.id == id }
+    }
+}
 
 @MainActor
 final class DownloadProgress: ObservableObject {
-    struct Value { let received: Int64; let expected: Int64 }
-    @Published var values: [UUID: Value] = [:]
+    struct Value: Equatable { let received: Int64; let expected: Int64 }
+    @Published private(set) var values: [UUID: Value] = [:]
+    private struct WeakJobState { weak var state: DownloadJobProgress? }
+    private var jobStates: [UUID: WeakJobState] = [:]
+
+    func state(for jobID: UUID) -> DownloadJobProgress {
+        if let state = jobStates[jobID]?.state { return state }
+        let state = DownloadJobProgress(value: values[jobID])
+        jobStates[jobID] = WeakJobState(state: state)
+        return state
+    }
+
+    fileprivate func update(_ value: Value?, for jobID: UUID) {
+        guard values[jobID] != value else { return }
+        values[jobID] = value
+        jobStates[jobID]?.state?.apply(value)
+    }
+
+    fileprivate func remove(_ jobIDs: Set<UUID>) {
+        guard !jobIDs.isEmpty else { return }
+        let remaining = values.filter { !jobIDs.contains($0.key) }
+        if remaining.count != values.count { values = remaining }
+        for id in jobIDs { jobStates.removeValue(forKey: id)?.state?.apply(nil) }
+    }
+
+    fileprivate func pruneObservers() {
+        jobStates = jobStates.filter { $0.value.state != nil }
+    }
 
     func fraction(for job: DownloadJob) -> Double? {
         if [.verifying, .complete].contains(job.status) { return 1 }
@@ -14,6 +83,15 @@ final class DownloadProgress: ObservableObject {
         guard expected > 0 else { return nil }
         return min(1, max(0, Double(value?.received ?? job.receivedBytes) / Double(expected)))
     }
+}
+
+/// The byte counts of one transfer, including jobs for the same track at different qualities.
+@MainActor
+final class DownloadJobProgress: ObservableObject {
+    @Published private(set) var value: DownloadProgress.Value?
+
+    fileprivate init(value: DownloadProgress.Value?) { self.value = value }
+    fileprivate func apply(_ value: DownloadProgress.Value?) { if value != self.value { self.value = value } }
 }
 
 /// One track's transfer fraction, split off `TrackDownloadState` so the byte
@@ -76,22 +154,28 @@ final class DownloadManager: ObservableObject {
     @Published private(set) var jobs: [DownloadJob] = []
     @Published private(set) var collections: [DownloadCollection] = []
     @Published private(set) var offlineTracks: [OfflineLibraryTrack] = [] {
-        didSet { rebuildDownloadIndex() }
+        didSet { rebuildLibraryIndex() }
     }
-    @Published private(set) var isReady = false
-    @Published private(set) var errorMessage: String?
+    @Published private(set) var isReady = false {
+        didSet { if isReady != oldValue { library.isReady = isReady } }
+    }
+    @Published private(set) var errorMessage: String? {
+        didSet { if errorMessage != oldValue { library.errorMessage = errorMessage } }
+    }
     @Published private(set) var network = DownloadNetworkState.unknown
+    let availability = DownloadAvailability()
+    let library = DownloadLibrary()
     private(set) var downloadedTracks: [OfflineLibraryTrack] = []
     private(set) var downloadedTrackIDs: Set<Int> = []
     private(set) var offlineTracksByID: [Int: OfflineLibraryTrack] = [:]
     /// Songs the platform's song cache can play without the network. Downloads
     /// know nothing about the cache, but a row offline needs one answer.
     @Published private(set) var cachedTrackIDs: Set<Int> = [] {
-        didSet { playableTrackIDs = nil }
+        didSet { invalidateOfflineAvailability() }
     }
     // A verified file is playable even when its display metadata is still being fetched.
     private var verifiedDownloadIDs: Set<Int> = [] {
-        didSet { playableTrackIDs = nil }
+        didSet { invalidateOfflineAvailability() }
     }
     private var playableTrackIDs: Set<Int>?
     private var availabilityRevision = 0
@@ -99,17 +183,35 @@ final class DownloadManager: ObservableObject {
     private var cacheObservation: Task<Void, Never>?
 
     func offlinePlayableTrackIDs(for scope: String?) -> Set<Int> {
+        // Only views that request the offline filter observe index changes.
+        _ = availability.offlineRevision
         guard let scope, scope == accountScope else { return cachedTrackIDs }
         if let playableTrackIDs { return playableTrackIDs }
         let ids = cachedTrackIDs.union(verifiedDownloadIDs)
         playableTrackIDs = ids
         return ids
     }
+    /// Cached streaming audio grants playback offline. Online, only a verified
+    /// download can override the service's current playback privileges.
+    func localPlaybackIDs(for scope: String?) -> Set<Int> {
+        if availability.isConnected == false { return offlinePlayableTrackIDs(for: scope) }
+        _ = availability.offlineRevision
+        return scope != nil && scope == accountScope ? verifiedDownloadIDs : []
+    }
+
+    func isLocallyPlayable(_ trackID: Int, for scope: String?) -> Bool {
+        localPlaybackIDs(for: scope).contains(trackID)
+    }
+
     private(set) var jobsByTrackID: [Int: DownloadJob] = [:]
     private(set) var pendingJobsByTrackID: [Int: DownloadJob] = [:]
     func isDownloaded(trackID: Int) -> Bool { downloadedTrackIDs.contains(trackID) }
     var pendingJobs: [DownloadJob] {
-        jobs.filter { !$0.owners.isEmpty && $0.status != .complete && $0.status != .cancelled }
+        jobs.filter(Self.isPending)
+    }
+
+    private static func isPending(_ job: DownloadJob) -> Bool {
+        !job.owners.isEmpty && job.status != .complete && job.status != .cancelled
     }
 
     var storageAssetIDs: Set<String> {
@@ -117,11 +219,9 @@ final class DownloadManager: ObservableObject {
     }
 
     func downloadedSongs(in collectionID: String? = nil) -> [Track] {
-        guard let collectionID else { return downloadedTracks.map(\.track) }
-        guard let collection = collections.first(where: { $0.id == collectionID }) else { return [] }
-        let available = Set(downloadedTracks.map(\.id))
-        var seen: Set<Int> = []
-        return collection.tracks.filter { available.contains($0.id) && seen.insert($0.id).inserted }
+        guard let collectionID else { return library.content.tracks }
+        guard let collection = library.collection(id: collectionID) else { return [] }
+        return library.content.songs(in: collection)
     }
 
     /// Metadata already held by the phone, shared by all playback entry points.
@@ -196,6 +296,7 @@ final class DownloadManager: ObservableObject {
         self.metadataReader = metadataReader ?? { await metadata.track(id: $0, scope: $1) }
         self.cachedTracks = cachedTracks
         self.retrySleep = retrySleep
+        self.library.accountScope = accountScope
     }
 
     func start() async {
@@ -288,6 +389,7 @@ final class DownloadManager: ObservableObject {
         libraryScanID = UUID()
         libraryMergedTrackIDs = []
         accountScope = scope
+        library.accountScope = scope
         verifiedDownloadIDs = []
         availabilityRevision += 1
         offlineTracks = []
@@ -509,9 +611,9 @@ final class DownloadManager: ObservableObject {
         catalog.jobs.removeAll { cancelledIDs.contains($0.id) }
         pendingDisplayJobs.subtract(cancelledIDs)
         scheduleMetadata()
-        progress.values = progress.values.filter { !cancelledIDs.contains($0.key) }
+        progress.remove(cancelledIDs)
         if !deletingTracks.isEmpty {
-            verifiedDownloadIDs.subtract(deletingTracks)
+            if !verifiedDownloadIDs.isDisjoint(with: deletingTracks) { verifiedDownloadIDs.subtract(deletingTracks) }
             availabilityRevision += 1
             offlineTracks.removeAll { deletingTracks.contains($0.id) }
         }
@@ -567,6 +669,8 @@ final class DownloadManager: ObservableObject {
 
     func setNetwork(_ value: DownloadNetworkState) {
         network = value
+        let connected = value.isKnown ? value.connected : nil
+        if connected != availability.isConnected { availability.isConnected = connected }
         let metered = value.connected && (value.expensive || value.constrained)
         // Transfers approved for cellular after their Wi-Fi-only request started
         // would stall here; rebuild them with the approved policy.
@@ -692,7 +796,7 @@ final class DownloadManager: ObservableObject {
             guard current(job), let i = index(job.id) else { return }
             if resumeData == nil {
                 catalog.jobs[i].receivedBytes = 0
-                progress.values[job.id] = nil
+                progress.update(nil, for: job.id)
             }
             // Valid resume bytes already occupy disk space; reserve only what
             // is still missing, alongside the other active transfers.
@@ -717,7 +821,7 @@ final class DownloadManager: ObservableObject {
         switch event {
         case let .progress(token, received, expected):
             guard let i = index(token: token), catalog.jobs[i].accountScope == accountScope else { return }
-            progress.values[catalog.jobs[i].id] = .init(received: received, expected: expected)
+            progress.update(.init(received: received, expected: expected), for: catalog.jobs[i].id)
             catalog.jobs[i].receivedBytes = received
             if catalog.jobs[i].status == .waitingNetwork, network.permits(catalog.jobs[i]) {
                 catalog.jobs[i].status = .downloading; publish()
@@ -759,7 +863,7 @@ final class DownloadManager: ObservableObject {
             catalog.jobs[i].status = .verifying
             catalog.jobs[i].receivedBytes = descriptor.byteCount
             catalog.jobs[i].expectedBytes = descriptor.byteCount
-            progress.values[job.id] = .init(received: descriptor.byteCount, expected: descriptor.byteCount)
+            progress.update(.init(received: descriptor.byteCount, expected: descriptor.byteCount), for: job.id)
             publish()
             try? await persist()
             guard current(job) else { transport.acknowledge(receipt); return }
@@ -998,8 +1102,9 @@ final class DownloadManager: ObservableObject {
         }
         guard libraryScanID == requestID, accountScope == scope, !Task.isCancelled else { return }
         let merged = libraryMergedTrackIDs
-        verifiedDownloadIDs = Self.playableIDs(in: available).subtracting(merged)
+        let verified = Self.playableIDs(in: available).subtracting(merged)
             .union(verifiedDownloadIDs.intersection(merged))
+        if verified != verifiedDownloadIDs { verifiedDownloadIDs = verified }
         availabilityRevision += 1
         offlineTracks = (result.filter { !merged.contains($0.id) } + offlineTracks.filter { merged.contains($0.id) })
             .sorted(by: Self.precedes)
@@ -1120,13 +1225,32 @@ final class DownloadManager: ObservableObject {
         pendingJobsByTrackID = Dictionary(jobs.filter { !$0.owners.isEmpty && $0.status != .complete }.map { ($0.track.id, $0) }, uniquingKeysWith: { first, _ in first })
         rebuildDownloadIndex()
         collections = catalog.collections.filter { $0.accountScope == accountScope }
+        library.updateCollections(collections)
+        let pendingCount = jobs.lazy.filter(Self.isPending).count
+        if pendingCount != library.pendingCount { library.pendingCount = pendingCount }
+        progress.pruneObservers()
     }
-    private func rebuildDownloadIndex() {
+
+    private func rebuildLibraryIndex() {
         offlineTracksByID = Dictionary(offlineTracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         downloadedTracks = offlineTracks.filter(\.isDownloaded)
-        downloadedTrackIDs = Set(downloadedTracks.map(\.id))
-        downloadedTrackIDs.formUnion(jobs.filter { $0.status == .complete && !$0.owners.isEmpty }.map { $0.track.id })
+        library.updateTracks(downloadedTracks.map(\.track))
+        rebuildDownloadIndex()
+    }
+
+    private func rebuildDownloadIndex() {
+        let listedIDs = library.content.trackIDs
+        // A completed job can precede its library entry while metadata loads.
+        let unlistedIDs = jobs.lazy.filter {
+            $0.status == .complete && !$0.owners.isEmpty && !listedIDs.contains($0.track.id)
+        }.map(\.track.id)
+        downloadedTrackIDs = listedIDs.union(unlistedIDs)
         refreshTrackStates()
+    }
+
+    private func invalidateOfflineAvailability() {
+        playableTrackIDs = nil
+        availability.offlineRevision += 1
     }
 
     /// The observable state a single track's rows watch. Created on demand and
@@ -1147,17 +1271,25 @@ final class DownloadManager: ObservableObject {
         for trackID in dropped { trackStates.removeValue(forKey: trackID) }
     }
 
-    private func refresh(_ state: TrackDownloadState) {
-        let job = pendingJobsByTrackID[state.trackID]
-        // A cached copy only stands in when the network is gone; online, the
-        // song's own playability decides, as it does upstream.
-        let cachedOffline = network.isKnown && !network.connected && cachedTrackIDs.contains(state.trackID)
-        let isOffline = verifiedDownloadIDs.contains(state.trackID) || cachedOffline
-        state.apply(.init(jobID: job?.id, status: job?.status, isDownloaded: downloadedTrackIDs.contains(state.trackID),
-                          isOffline: isOffline, needsNetwork: network.isKnown && !network.connected && !isOffline,
-                          accountScope: accountScope))
-        state.progress.apply(job.flatMap { progress.fraction(for: $0) })
+    func releaseUnusedTrackState(for id: Int) {
+        if trackStates[id]?.state == nil { trackStates.removeValue(forKey: id) }
     }
+
+    func downloadSnapshot(for id: Int, scope: String?) -> (value: TrackDownloadState.Value, fraction: Double?) {
+        let sameAccount = scope != nil && scope == accountScope
+        let job = sameAccount ? pendingJobsByTrackID[id] : nil
+        let local = isLocallyPlayable(id, for: scope)
+        let value = TrackDownloadState.Value(jobID: job?.id, status: job?.status, isDownloaded: sameAccount && downloadedTrackIDs.contains(id),
+            isOffline: local, needsNetwork: availability.isConnected == false && !local, accountScope: scope)
+        return (value, job.flatMap { progress.fraction(for: $0) })
+    }
+
+    private func refresh(_ state: TrackDownloadState) {
+        let snapshot = downloadSnapshot(for: state.trackID, scope: accountScope)
+        state.apply(snapshot.value)
+        state.progress.apply(snapshot.fraction)
+    }
+
     private func persist() async throws {
         catalog.revision += 1
         try await persistence.save(catalog)

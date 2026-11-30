@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import AppKit
+import os
 
 /// Login state and the user's library: profile, liked track IDs, playlists.
 @MainActor
@@ -45,6 +46,22 @@ final class AccountStore: ObservableObject {
         guard profileBinding == NeteaseClient.shared.authenticationFingerprint else { return nil }
         return profile.map { "netease:\($0.userId)" }
     }
+    // Artwork workers can read this binding without scheduling a MainActor
+    // job on each miss. A newly installed cookie invalidates the old account
+    // immediately, even before bootstrap publishes its verified profile.
+    private nonisolated static let artworkAccount = OSAllocatedUnfairLock(
+        initialState: (binding: Optional<String>.none, scope: Optional<String>.none))
+
+    nonisolated static var artworkOfflineScope: String? {
+        guard let binding = NeteaseClient.shared.authenticationFingerprint else { return "guest" }
+        return artworkAccount.withLock { $0.binding == binding ? $0.scope : nil }
+    }
+
+    private func publishArtworkAccount() {
+        let account = (profileBinding, profile.map { "netease:\($0.userId)" })
+        Self.artworkAccount.withLock { $0 = account }
+    }
+
     private var profileBinding: String?
     private var bootstrapGeneration = 0
     private var playlistSyncTask: Task<Void, Never>?
@@ -83,6 +100,7 @@ final class AccountStore: ObservableObject {
             hasLoadedLikedAlbums = snapshot.likedAlbums != nil
             hasLoadedLikedArtists = snapshot.likedArtists != nil
         }
+        publishArtworkAccount()
     }
 
     /// Called at launch and after login succeeds.
@@ -338,6 +356,7 @@ final class AccountStore: ObservableObject {
         let changedSession = profileBinding != binding
         profile = value
         profileBinding = binding
+        publishArtworkAccount()
         if oldID != value?.userId || changedSession {
             membershipRequestID = UUID()
             membership = nil

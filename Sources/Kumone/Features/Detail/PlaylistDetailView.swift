@@ -9,7 +9,7 @@ struct PlaylistDetailView: View {
     @StateObject private var model: PlaylistContent
     @State private var offlineOnly = false
     @AppStorage private var songLayout: PlaylistDisplayLayout
-    @ObservedObject private var downloads = DownloadManager.shared
+    private let downloads = DownloadManager.shared
     @EnvironmentObject private var account: AccountStore
     @Environment(\.playlistCardPreview) private var cardPreview
 
@@ -30,29 +30,34 @@ struct PlaylistDetailView: View {
         isLikedList || account.likedSongsPlaylist?.id == playlistID
     }
 
+    private struct LoadKey: Equatable {
+        let playlistID: Int
+        let accountScope: String?
+        let isConnected: Bool?
+    }
+
     var body: some View {
-        ScrollViewReader { proxy in
-            onlineContent
-                .task(id: "\(playlistID):\(account.offlineScope ?? ""):\(downloads.network.isKnown):\(downloads.network.connected)") {
-                    await loadPlaylist()
-                }
-                .task(id: offlineOnly ? account.offlineScope ?? "" : nil) {
-                    if offlineOnly { await downloads.refreshOfflineAvailability() }
-                }
-                .toolbar {
-                    if model.errorMessage != nil, downloads.network.connected, model.detail != nil {
-                        ToolbarItem(placement: .primaryAction) {
-                            Button { Task { await loadPlaylist() } } label: { Image(systemName: "arrow.clockwise") }
-                                .accessibilityLabel("重试")
-                                .help("重试")
-                        }
+        let connection = downloads.availability.isConnected
+        onlineContent
+            .task(id: LoadKey(playlistID: playlistID, accountScope: account.offlineScope, isConnected: connection)) {
+                await loadPlaylist()
+            }
+            .task(id: offlineOnly ? account.offlineScope ?? "" : nil) {
+                if offlineOnly { await downloads.refreshOfflineAvailability() }
+            }
+            .toolbar {
+                if model.errorMessage != nil, connection == true, model.detail != nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { Task { await loadPlaylist() } } label: { Image(systemName: "arrow.clockwise") }
+                            .accessibilityLabel("重试")
+                            .help("重试")
                     }
                 }
-        }
+            }
     }
 
     private func loadPlaylist() async {
-        await model.load(allowNetwork: !downloads.network.isKnown || downloads.network.connected,
+        await model.load(allowNetwork: downloads.availability.isConnected != false,
                          summary: summary)
     }
 
@@ -81,7 +86,7 @@ struct PlaylistDetailView: View {
 
     private func desktopFooterHeight(_ detail: PlaylistDetail, resultsAreEmpty: Bool) -> CGFloat {
         let clearance = Theme.Layout.playerChromeClearance + Theme.Layout.scrollBreathingMargin + 20
-        if model.isLoading || model.isLoadingMore { return clearance + 60 }
+        if model.isLoading || model.isLoadingMore || model.isOrdering { return clearance + 60 }
         if resultsAreEmpty { return clearance + 100 }
         if model.tracks.count < detail.trackCount { return clearance + 40 }
         return clearance
@@ -119,7 +124,7 @@ struct PlaylistDetailView: View {
 
     @ViewBuilder
     private func playlistStatus(_ detail: PlaylistDetail, resultsAreEmpty: Bool) -> some View {
-        if model.isLoading || model.isLoadingMore {
+        if model.isLoading || model.isLoadingMore || model.isOrdering {
             HStack {
                 Spacer()
                 ProgressView().controlSize(.small)
@@ -189,9 +194,7 @@ struct PlaylistDetailView: View {
             else if model.isLoading { pendingActions }
             else { Color.clear }
         }
-        .padding(.horizontal, Theme.Layout.contentInset)
-        .padding(.top, 16)
-        .padding(.bottom, 14)
+        .songCollectionHeaderPadding()
         .background {
             PlaylistHeaderBackdropLayer(url: coverURL, cardURL: preview?.coverURL, playlistID: playlistID)
         }

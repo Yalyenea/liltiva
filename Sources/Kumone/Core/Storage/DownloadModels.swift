@@ -74,7 +74,7 @@ struct DownloadJob: Codable, Identifiable {
     }
 }
 
-struct DownloadCollection: Codable, Identifiable {
+struct DownloadCollection: Codable, Equatable, Identifiable {
     let id: String
     let accountScope: String
     let name: String

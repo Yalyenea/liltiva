@@ -58,6 +58,9 @@ private final class HeldArtworkProtocol: URLProtocol, @unchecked Sendable {
             lock.lock(); defer { lock.unlock() }
             return pending.count
         }
+        func cancel(_ request: HeldArtworkProtocol) {
+            lock.withLock { pending.removeAll { $0 === request } }
+        }
         func finishAll(with data: Data?) {
             lock.lock()
             let requests = pending
@@ -70,7 +73,7 @@ private final class HeldArtworkProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() { Self.state.append(self) }
-    override func stopLoading() {}
+    override func stopLoading() { Self.state.cancel(self) }
     private func finish(with data: Data?) {
         guard let data else {
             client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
@@ -298,6 +301,46 @@ struct OfflineArtworkTests {
         await request.value
         #expect(state.image(for: nextURL) == nil)
         #expect(state.image(for: url) == nil)
+    }
+
+
+    @Test(arguments: [true, false]) @MainActor
+    func cancellationOnlyStopsHTTPWhenTheLastSubscriberLeaves(cancelBoth: Bool) async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".tmp/image-waiters-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        defer { HeldArtworkProtocol.state.finishAll(with: nil) }
+        try seed(cover.resizedImageURL(160)!, at: root)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [HeldArtworkProtocol.self]
+        let cache = ImageCache(directory: root, session: URLSession(configuration: config), offlineArtwork: { _ in nil })
+        let url = try #require(cover.resizedImageURL(768))
+        var previews = 0
+        let first = Task { await cache.image(for: url) { _ in previews += 1 } }
+        let second = Task { await cache.cgImage(for: url) { pixels in
+            #expect(pixels.width == 1)
+            previews += 1
+        } }
+        for _ in 0..<200 where previews != 2 || HeldArtworkProtocol.state.count != 1 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(previews == 2 && HeldArtworkProtocol.state.count == 1)
+
+        first.cancel()
+        #expect(await first.value == nil)
+        #expect(HeldArtworkProtocol.state.count == 1)
+        if cancelBoth {
+            second.cancel()
+            #expect(await second.value == nil)
+            for _ in 0..<200 where HeldArtworkProtocol.state.count != 0 { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(HeldArtworkProtocol.state.count == 0)
+            #expect(cache.cachedCGImage(for: url) == nil)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).count == 1)
+        } else {
+            HeldArtworkProtocol.state.finishAll(with: png)
+            #expect(await second.value != nil)
+            #expect(cache.cachedCGImage(for: url) != nil)
+        }
     }
 
     @Test @MainActor func reusedViewNeverShowsPreviousSongsPixels() {

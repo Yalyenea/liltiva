@@ -6,12 +6,38 @@ extension Notification.Name {
 }
 
 extension NSView {
-    func descendant<T: NSView>(of type: T.Type, matching predicate: (T) -> Bool = { _ in true }) -> T? {
+    func descendant<T>(of type: T.Type, matching predicate: (T) -> Bool = { _ in true }) -> T? {
         if let match = self as? T, predicate(match) { return match }
-        for child in subviews {
+        for child in subviews.reversed() {
             if let match = child.descendant(of: type, matching: predicate) { return match }
         }
         return nil
+    }
+}
+
+@MainActor
+protocol PlaylistShortcutTarget: NSView {
+    var isPresented: Bool { get }
+    func performPlaylistShortcut(_ action: ShortcutAction, byRow: Bool) -> Bool
+}
+
+extension PlaylistShortcutTarget {
+    func acceptsPlaylistShortcut(_ action: ShortcutAction, responder: NSResponder?) -> Bool {
+        if responder === self { return true }
+        if action == .playSelectedRow { return false }
+        if let editor = responder as? NSTextView {
+            guard let field = editor.delegate as? ShortcutSearchField.Field else { return false }
+            return field.isPlaylistSearch && field.selectionResponder === self && field.currentEditor() === editor
+        }
+        if action == .searchPlaylist { return true }
+        if let control = responder as? NSControl {
+            guard let field = control as? ShortcutSearchField.Field else { return false }
+            return field.isPlaylistSearch && field.selectionResponder === self
+        }
+        // A window or its hosting container can own focus before the first row
+        // is selected. A sibling view (for example the sidebar) owns its own keys.
+        if let view = responder as? NSView { return isDescendant(of: view) }
+        return responder == nil || responder === window
     }
 }
 
@@ -44,8 +70,6 @@ struct ShortcutSearchField: NSViewRepresentable {
         if field.stringValue != text { field.stringValue = text }
         field.placeholderString = placeholder
         field.isPlaylistSearch = isPlaylistSearch
-        field.grid = context.environment.playlistGridResponder
-        if isPlaylistSearch { field.grid?.searchField = field }
         field.isEnabled = context.environment.isEnabled
         field.setAccessibilityLabel(isPlaylistSearch ? placeholder : String(localized: "全局搜索"))
         field.setAccessibilityIdentifier(isPlaylistSearch ? "playlist-search" : "library-search")
@@ -98,7 +122,7 @@ struct ShortcutSearchField: NSViewRepresentable {
     final class Field: NSTextField {
         var isPlaylistSearch = false
         var exit: (() -> Void)?
-        weak var grid: PlaylistGridResponder?
+        var grid: PlaylistSongCollectionView? { enclosing(PlaylistSongCollectionView.self) }
 
         var selectionResponder: NSResponder? {
             if let grid { return grid }
@@ -110,10 +134,12 @@ struct ShortcutSearchField: NSViewRepresentable {
             else { _ = enclosingTable?.moveSelection?(true) }
         }
 
-        var enclosingTable: TrackTable.SongTable? {
+        var enclosingTable: TrackTable.SongTable? { enclosing(TrackTable.SongTable.self) }
+
+        private func enclosing<T: NSView>(_ type: T.Type) -> T? {
             var ancestor = superview
             while let view = ancestor {
-                if let table = view as? TrackTable.SongTable { return table }
+                if let match = view as? T { return match }
                 ancestor = view.superview
             }
             return nil
@@ -123,38 +149,6 @@ struct ShortcutSearchField: NSViewRepresentable {
             guard let window else { return }
             window.makeFirstResponder(self)
             currentEditor()?.selectAll(nil)
-        }
-    }
-}
-
-/// The native table activates the row's existing playback action, keeping
-/// double-click and Return consistent about permissions and offline tracks.
-struct TrackActivationTarget: NSViewRepresentable {
-    let activate: () -> Void
-    func makeNSView(context: Context) -> Target { Target() }
-    func updateNSView(_ target: Target, context: Context) {
-        target.activate = context.environment.isEnabled ? activate : nil
-        target.bind(to: context.environment.playlistGridResponder, trackID: context.environment.playlistGridTrackID)
-    }
-    static func dismantleNSView(_ target: Target, coordinator: ()) {
-        target.bind(to: nil, trackID: nil)
-        target.activate = nil
-    }
-    final class Target: NSView {
-        var activate: (() -> Void)?
-        private weak var grid: PlaylistGridResponder?
-        private var trackID: Int?
-
-        func bind(to grid: PlaylistGridResponder?, trackID: Int?) {
-            if self.grid !== grid || self.trackID != trackID {
-                // The hosting view can be reused for a different song or a table row.
-                if let previousGrid = self.grid, let previousID = self.trackID {
-                    previousGrid.unregister(self, for: previousID)
-                }
-                self.grid = grid
-                self.trackID = trackID
-            }
-            if let grid, let trackID { grid.register(self, for: trackID) }
         }
     }
 }

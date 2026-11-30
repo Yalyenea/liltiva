@@ -1,191 +1,316 @@
 import Combine
 import CryptoKit
-import Darwin
 import Foundation
 import ImageIO
+import os
 import QuartzCore
 import SwiftUI
 
-/// Two-tier (memory + disk) image cache with in-flight request coalescing.
+/// Two-tier artwork cache. The actor coordinates subscribers; blocking file
+/// operations and ImageIO run on a bounded pool outside its executor.
 actor ImageCache {
     static let shared = ImageCache()
     typealias CachedImageHandler = @MainActor @Sendable (PlatformImage) -> Void
 
     private static let artworkSession: URLSession = {
         let configuration = URLSessionConfiguration.default
-        // Successful responses already have an atomic, URL-keyed disk copy.
         configuration.urlCache = nil
         return URLSession(configuration: configuration)
     }()
 
-    private nonisolated(unsafe) let memory = NSCache<NSString, DecodedImage>()
-    private let memoryPressure: DispatchSourceMemoryPressure
-    nonisolated let directory: URL
-    private let directoryPath: String
-    private let session: URLSession
-    private let offlineArtwork: @Sendable (URL) async -> Data?
-    private var generation: UInt64 = 0
-    private var artworkRevision: UInt64 = 0
-    private var memoryRetentionEnabled = true
-    private var memoryGeneration: UInt64 = 0
-    private final class DecodedImage {
-        let image: PlatformImage
-        let byteCount: Int
-        let extent: Int
+    private static let workers: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "Liltiva.Artwork"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 4
+        return queue
+    }()
 
-        init(_ pixels: CGImage) {
-            image = PlatformImage(cgImage: pixels, size: NSSize(width: pixels.width, height: pixels.height))
-            byteCount = pixels.bytesPerRow * pixels.height
-            extent = max(pixels.width, pixels.height)
+    private static func background<T>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            workers.addOperation { continuation.resume(returning: work()) }
         }
     }
 
-    private struct Request {
+    private final class DecodedImage: @unchecked Sendable {
+        let pixels: CGImage
+        private let platformImage = OSAllocatedUnfairLock(initialState: Optional<PlatformImage>.none)
+        var image: PlatformImage {
+            // Native rows consume only CGImage. Build the AppKit wrapper once
+            // if a SwiftUI or media-framework consumer actually asks for it.
+            platformImage.withLock { cached in
+                if let cached { return cached }
+                let image = PlatformImage(cgImage: pixels, size: NSSize(width: pixels.width, height: pixels.height))
+                cached = image
+                return image
+            }
+        }
+        var byteCount: Int { pixels.bytesPerRow * pixels.height }
+        var extent: Int { max(pixels.width, pixels.height) }
+
+        init(_ pixels: CGImage) {
+            self.pixels = pixels
+        }
+    }
+
+    private enum Delivery {
+        case preview(DecodedImage)
+        case finished(DecodedImage?)
+    }
+
+    private final class Request: @unchecked Sendable {
         let generation: UInt64
-        let task: Task<DecodedImage?, Never>
+        let memoryGeneration: UInt64
+        // onCancel runs synchronously, including while the actor is busy.
+        // A worker finishing concurrently sees the last subscriber leave.
+        let active: OSAllocatedUnfairLock<Set<UInt64>>
+        var isNeeded: Bool { active.withLock { !$0.isEmpty } }
+
+        func join(_ id: UInt64) -> Bool {
+            active.withLock {
+                guard !$0.isEmpty else { return false }
+                return $0.insert(id).inserted
+            }
+        }
+
+        // The remaining state is confined to the ImageCache actor.
+        var subscribers: [UInt64: AsyncStream<Delivery>.Continuation] = [:]
+        var preview: DecodedImage?
+        var task: Task<Void, Never>?
+
+        init(generation: UInt64, memoryGeneration: UInt64, subscriber: UInt64) {
+            self.generation = generation
+            self.memoryGeneration = memoryGeneration
+            active = OSAllocatedUnfairLock(initialState: [subscriber])
+        }
     }
 
-    private struct DirectoryRevision: Equatable {
-        let inode: ino_t
-        let modifiedSeconds: time_t
-        let modifiedNanoseconds: Int
-        let statusSeconds: time_t
-        let statusNanoseconds: Int
-    }
-
-    private var inflight: [String: Request] = [:]
+    private nonisolated(unsafe) let memory = NSCache<NSString, DecodedImage>()
+    private let memoryPressure: DispatchSourceMemoryPressure
+    nonisolated let directory: URL
+    private let disk: ArtworkDiskCache
+    private let session: URLSession
+    private let offlineArtwork: @Sendable (URL) async -> Data?
+    private let decodePixels: @Sendable (Data, Int) -> CGImage?
+    private var inflight: [URL: Request] = [:]
+    private var generation: UInt64 = 0
+    private var memoryGeneration: UInt64 = 0
+    private var memoryRevision: UInt64 = 0
+    private var memoryRetentionEnabled = true
+    private var subscriberID: UInt64 = 0
+    private var clearing: Task<Void, Error>?
 
     init(directory: URL = KumonePaths.imageCache, session: URLSession = ImageCache.artworkSession,
+         diskCapacity: Int = 300 * 1_024 * 1_024,
+         decodePixels: @escaping @Sendable (Data, Int) -> CGImage? = { ImageCache.decode($0, limit: $1) },
          offlineArtwork: @escaping @Sendable (URL) async -> Data? = { await ImageCache.loadOfflineArtwork(for: $0) }) {
         self.directory = directory
-        directoryPath = directory.path
+        disk = ArtworkDiskCache(directory: directory, capacity: diskCapacity)
         self.session = session
         self.offlineArtwork = offlineArtwork
-        // Keep many small row thumbnails, but bound decoded cover storage.
-        // Disk originals remain available when an evicted cover is revisited.
+        self.decodePixels = decodePixels
         memory.countLimit = 2_000
-        memory.totalCostLimit = 24 * 1024 * 1024
+        memory.totalCostLimit = 24 * 1_024 * 1_024
         let cache = memory
         memoryPressure = DispatchSource.makeMemoryPressureSource(
             eventMask: [.warning, .critical], queue: .global(qos: .utility))
         memoryPressure.setEventHandler { cache.removeAllObjects() }
         memoryPressure.resume()
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
     deinit { memoryPressure.cancel() }
 
     private static func loadOfflineArtwork(for url: URL) async -> Data? {
-        guard let scope = await MainActor.run(body: { AccountStore.shared.offlineScope }) else { return nil }
-        return await OfflineMetadataStore.shared.artwork(url: url, scope: scope)
+        guard let scope = AccountStore.artworkOfflineScope else { return nil }
+        let data = await background {
+            try? Data(contentsOf: OfflineMetadataStore.shared.artworkURL(url, scope: scope), options: .mappedIfSafe)
+        }
+        return scope == AccountStore.artworkOfflineScope ? data : nil
     }
 
-    /// Use local artwork when it supplies the requested pixels. Surface
-    /// smaller previews while fetching the full requested resolution.
+    nonisolated func cachedCGImage(for url: URL) -> CGImage? {
+        memory.object(forKey: url.absoluteString as NSString)?.pixels
+    }
+
+    nonisolated func cachedImage(for url: URL) -> PlatformImage? {
+        memory.object(forKey: url.absoluteString as NSString)?.image
+    }
+
+    func cgImage(for url: URL, onCachedImage: (@MainActor @Sendable (CGImage) -> Void)? = nil) async -> CGImage? {
+        guard let onCachedImage else { return await decoded(for: url, onPreview: nil)?.pixels }
+        return await decoded(for: url) { image in onCachedImage(image.pixels) }?.pixels
+    }
+
     func image(for url: URL, onCachedImage: CachedImageHandler? = nil) async -> PlatformImage? {
-        let address = url.absoluteString
-        let memoryKey = address as NSString
-        if let cached = memory.object(forKey: memoryKey) {
-            return cached.image
-        }
+        guard let onCachedImage else { return await decoded(for: url, onPreview: nil)?.image }
+        return await decoded(for: url) { image in onCachedImage(image.image) }?.image
+    }
+
+    private func decoded(for url: URL, onPreview: (@MainActor @Sendable (DecodedImage) -> Void)?) async -> DecodedImage? {
         guard !Task.isCancelled else { return nil }
-        let key = Self.cacheKey(for: address)
-        let limit = Self.thumbnailLimit(for: url)
-        let requestGeneration = generation
-        let requestMemoryGeneration = memoryGeneration
-        let fileURL = directory.appendingPathComponent(key)
-        let previewRevision = artworkRevision
-        let previewDirectoryRevision: DirectoryRevision?
-        let noVariantFound: Bool
-        weak var displayedPreview: PlatformImage?
-        do {
-            let diskHit = inflight[key] == nil ? diskImage(at: fileURL, limit: limit) : nil
-            previewDirectoryRevision = diskHit == nil ? directoryRevision() : nil
-            let variant = diskHit == nil ? cachedVariant(for: url, limit: limit) : (decoded: nil, existingFile: false)
-            if let decoded = diskHit ?? variant.decoded.flatMap({ $0.extent >= limit ? $0 : nil }) {
-                if memoryRetentionEnabled {
-                    memory.setObject(decoded, forKey: memoryKey, cost: decoded.byteCount)
-                }
-                // Publish the local hit before yielding so another view can
-                // reuse its pixels instead of decoding the same cover again.
-                if let onCachedImage { await onCachedImage(decoded.image) }
-                return Task.isCancelled ? nil : decoded.image
-            }
-            noVariantFound = variant.decoded == nil && !variant.existingFile
-            if let onCachedImage, let preview = variant.decoded?.image {
-                displayedPreview = preview
-                await onCachedImage(preview)
-            }
-        }
-        guard !Task.isCancelled else { return nil }
-        // Delivering the preview hops to MainActor; another caller may have
-        // completed the exact request while this actor was suspended.
-        if let cached = memory.object(forKey: memoryKey) { return cached.image }
-        let result: DecodedImage?
-        if let existing = inflight[key], existing.generation == generation {
-            result = await existing.task.value
+        if let hit = memory.object(forKey: url.absoluteString as NSString) { return hit }
+        subscriberID &+= 1
+        let id = subscriberID
+        let request: Request
+        if let shared = inflight[url], shared.join(id) {
+            request = shared
         } else {
-            let task = Task<DecodedImage?, Never> { [self] in
-                // Another request could have written the file during the
-                // preview callback and then had its memory entry evicted.
-                if artworkRevision != previewRevision, let image = diskImage(at: fileURL, limit: limit) {
-                    return image
+            request = Request(generation: generation, memoryGeneration: memoryGeneration, subscriber: id)
+            inflight[url] = request
+        }
+        let (stream, continuation) = AsyncStream<Delivery>.makeStream(bufferingPolicy: .bufferingNewest(2))
+        request.subscribers[id] = continuation
+        if let preview = request.preview { continuation.yield(.preview(preview)) }
+        if request.task == nil {
+            let pendingClear = clearing
+            request.task = Task.detached(priority: Task.currentPriority) { [self] in
+                _ = await pendingClear?.result
+                let (image, cacheable) = await load(url, request: request)
+                await finish(image, cacheable: cacheable, url: url, request: request)
+            }
+        }
+
+        return await withTaskCancellationHandler {
+            for await delivery in stream {
+                guard !Task.isCancelled else { break }
+                switch delivery {
+                case let .preview(image): await onPreview?(image)
+                case let .finished(image): return image
                 }
-                if let data = await offlineArtwork(url),
-                   let image = Self.decode(data, limit: limit) { return image }
-                guard let (data, response) = try? await session.data(from: url),
-                      (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
-                      let image = Self.decode(data, limit: limit) else { return nil }
-                if generation == requestGeneration {
-                    try? data.write(to: fileURL, options: .atomic)
-                    artworkRevision &+= 1
-                }
+            }
+            return nil
+        } onCancel: {
+            _ = request.active.withLock { $0.remove(id) }
+            continuation.finish()
+            Task { await self.unsubscribe(id, url: url, request: request) }
+        }
+    }
+
+    private func unsubscribe(_ id: UInt64, url: URL, request: Request) {
+        request.subscribers.removeValue(forKey: id)
+        guard !request.isNeeded else { return }
+        request.task?.cancel()
+        if inflight[url] === request { inflight.removeValue(forKey: url) }
+    }
+
+    private func publish(_ image: DecodedImage, request: Request) {
+        request.preview = image
+        for subscriber in request.subscribers.values { subscriber.yield(.preview(image)) }
+    }
+
+    private func finish(_ image: DecodedImage?, cacheable: Bool, url: URL, request: Request) {
+        if inflight[url] === request { inflight.removeValue(forKey: url) }
+        if cacheable, let image, memoryRetentionEnabled, generation == request.generation,
+           memoryGeneration == request.memoryGeneration, request.isNeeded {
+            // Cancellation after this check can return while NSCache evicts old images.
+            memory.setObject(image, forKey: url.absoluteString as NSString, cost: image.byteCount)
+            if request.isNeeded {
+                memoryRevision &+= 1
+            } else {
+                // finish is actor-isolated: another request cannot have replaced this entry.
+                memory.removeObject(forKey: url.absoluteString as NSString)
+            }
+        }
+        for subscriber in request.subscribers.values {
+            subscriber.yield(.finished(image))
+            subscriber.finish()
+        }
+        request.subscribers.removeAll()
+        request.preview = nil
+        request.task = nil
+    }
+
+    private nonisolated func load(_ url: URL, request: Request) async -> (DecodedImage?, Bool) {
+        guard request.isNeeded else { return (nil, false) }
+        let size = Self.thumbnailSize(for: url)
+        let limit = max(size.width, size.height)
+        @Sendable func fits(_ image: DecodedImage) -> Bool { image.pixels.width >= size.width && image.pixels.height >= size.height }
+        let before = await memoryRevision
+        let local = await Self.background { self.localImage(url, limit: limit, request: request) }
+        if let image = local.image {
+            await publish(image, request: request)
+            if local.exact || fits(image) { return (image, true) }
+        }
+        guard request.isNeeded else { return (nil, false) }
+        if let data = await offlineArtwork(url),
+           let image = await Self.background({ self.decodedData(data, limit: limit, request: request) }) {
+            return (image, true)
+        }
+        guard request.isNeeded else { return (nil, false) }
+        if let (data, response) = try? await session.data(from: url),
+           (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
+           let image = await Self.background({
+               guard let image = self.decodedData(data, limit: limit, request: request) else { return nil as DecodedImage? }
+               self.disk.write(data, name: Self.cacheKey(for: url.absoluteString), generation: request.generation,
+                               isNeeded: { request.isNeeded })
+               return image
+           }) { return (image, true) }
+
+        // A different size may have arrived while HTTP was pending, even from
+        // outside this process. Preserve the displayed preview if nothing changed.
+        guard request.isNeeded else { return (nil, false) }
+        let memoryChanged = await memoryRevision != before
+        return await Self.background {
+            if !memoryChanged && self.disk.directoryRevision() == local.revision { return (local.image, false) }
+            let latest = self.localImage(url, limit: limit, request: request)
+            return (latest.image, latest.exact || latest.image.map(fits) == true)
+        }
+    }
+
+    private nonisolated func decodedData(_ data: Data, limit: Int, request: Request) -> DecodedImage? {
+        guard request.isNeeded, let pixels = decodePixels(data, limit), request.isNeeded else { return nil }
+        return DecodedImage(pixels)
+    }
+
+    private nonisolated func localImage(_ url: URL, limit: Int, request: Request)
+        -> (image: DecodedImage?, exact: Bool, revision: ArtworkDiskCache.Revision?) {
+        guard request.isNeeded else { return (nil, false, nil) }
+        let index = disk.snapshot()
+        let address = url.absoluteString
+        func read(_ address: String) -> DecodedImage? {
+            guard !index.files.isEmpty else { return nil }
+            let key = Self.cacheKey(for: address)
+            guard index.files.contains(key), let data = disk.read(key) else { return nil }
+            return decodedData(data, limit: limit, request: request)
+        }
+        if let exact = read(address) { return (exact, true, index.revision) }
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = components.queryItems, items.contains(where: { $0.name == "param" }) else {
+            return (nil, false, index.revision)
+        }
+        let remaining = items.filter { $0.name != "param" }
+        components.queryItems = remaining.isEmpty ? nil : remaining
+        let fragment = components.percentEncodedFragment.map { "#" + $0 } ?? ""
+        components.fragment = nil
+        guard let base = components.string else { return (nil, false, index.revision) }
+        let prefix = base + (remaining.isEmpty ? "?param=" : "&param=")
+        func variant(_ candidate: String) -> DecodedImage? {
+            guard candidate != address, request.isNeeded else { return nil }
+            if let cached = memory.object(forKey: candidate as NSString), let image = Self.preview(cached, limit: limit) {
                 return image
             }
-            if generation == requestGeneration {
-                inflight[key] = Request(generation: requestGeneration, task: task)
-            }
-            result = await task.value
-            if inflight[key]?.generation == requestGeneration { inflight[key] = nil }
-            if generation == requestGeneration, memoryRetentionEnabled,
-               memoryGeneration == requestMemoryGeneration, let result {
-                memory.setObject(result, forKey: memoryKey, cost: result.byteCount)
-                artworkRevision &+= 1
-            }
+            return read(candidate)
         }
-        // Do not store a smaller fallback under the requested size: a later
-        // online request must still be able to fetch the full-resolution image.
-        if let result { return result.image }
-        // The view owns preview pixels. A finished load can reuse them while
-        // the cache contents are unchanged without keeping them alive.
-        if artworkRevision == previewRevision, let previewDirectoryRevision,
-           previewDirectoryRevision == directoryRevision() {
-            if let displayedPreview { return displayedPreview }
-            if noVariantFound { return nil }
+        if let image = variant(base + fragment) { return (image, false, index.revision) }
+        for size in Self.variantSizes {
+            if let image = variant(prefix + size + fragment) { return (image, false, index.revision) }
         }
-        return cachedVariant(for: url, limit: limit).decoded?.image
+        return (nil, false, index.revision)
     }
 
-    private func diskImage(at file: URL, limit: Int) -> DecodedImage? {
-        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
-        return Self.decode(data, limit: limit)
+    private static func thumbnailSize(for url: URL) -> (width: Int, height: Int) {
+        let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+            .first(where: { $0.name == "param" })?.value
+        guard let dimensions = value?.split(separator: "y", omittingEmptySubsequences: false),
+              dimensions.count == 2, let width = Int(dimensions[0]), let height = Int(dimensions[1]),
+              width > 0, height > 0 else { return (1_024, 1_024) }
+        // Preserve the aspect ratio of oversized hints without allocating an
+        // original. Both axes must supply enough pixels for a local variant.
+        let scale = min(1, 2_048 / Double(max(width, height)))
+        return (max(1, Int(Double(width) * scale)), max(1, Int(Double(height) * scale)))
     }
 
-    private static func thumbnailLimit(for url: URL) -> Int {
-        guard let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "param" })?.value else { return 1_024 }
-        let dimensions = value.split(separator: "y", omittingEmptySubsequences: false)
-        guard dimensions.count == 2, let width = Int(dimensions[0]), let height = Int(dimensions[1]),
-              width > 0, height > 0 else { return 1_024 }
-        // Covers have no full-resolution editing use in this app. Preserve
-        // Retina artwork while preventing oversized URLs from allocating originals.
-        return min(max(width, height), 2_048)
-    }
-
-    /// A CDN size hint is not a decode limit: offline artwork and older cache
-    /// variants can contain the original cover. Decode thumbnails on this
-    /// actor before SwiftUI displays them, with a bounded pixel allocation.
-    private static func decode(_ data: Data, limit: Int) -> DecodedImage? {
+    private static func decode(_ data: Data, limit: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [
             kCGImageSourceShouldCache: false,
         ] as CFDictionary), let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -194,16 +319,16 @@ actor ImageCache {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
         ] as CFDictionary) else { return nil }
-        return DecodedImage(image)
+        return image
     }
 
     private static func preview(_ decoded: DecodedImage, limit: Int) -> DecodedImage? {
         guard decoded.extent > limit else { return decoded }
-        guard let pixels = decoded.image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let pixels = decoded.pixels
         let width = max(1, pixels.width * limit / decoded.extent)
         let height = max(1, pixels.height * limit / decoded.extent)
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bytesPerRow: 0, space: pixels.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.interpolationQuality = .high
         context.draw(pixels, in: CGRect(x: 0, y: 0, width: width, height: height))
@@ -214,78 +339,24 @@ actor ImageCache {
     private static let variantSizes = [1024, 768, 640, 512, 400, 384, 320, 256, 160, 128, 120, 96, 80, 64, 48]
         .map { "\($0)y\($0)" }
 
-    private func cachedVariant(for url: URL, limit: Int) -> (decoded: DecodedImage?, existingFile: Bool) {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let items = components.queryItems, items.contains(where: { $0.name == "param" }) else { return (nil, false) }
-        let otherItems = items.filter { $0.name != "param" }
-        components.queryItems = otherItems.isEmpty ? nil : otherItems
-        let fragment = components.percentEncodedFragment.map { "#" + $0 } ?? ""
-        components.fragment = nil
-        guard let base = components.url?.absoluteString else { return (nil, false) }
-        let prefix = base + (otherItems.isEmpty ? "?param=" : "&param=")
-        let requested = url.absoluteString
-        var existingFile = false
-        // Sizes used by app surfaces, including existing on-disk caches from
-        // before cross-size fallback. Serialize the rest of the URL only once.
-        if let original = cachedVariant(at: base + fragment, limit: limit, existingFile: &existingFile) {
-            return (original, existingFile)
-        }
-        for size in Self.variantSizes {
-            let candidate = prefix + size + fragment
-            guard candidate != requested else { continue }
-            if let image = cachedVariant(at: candidate, limit: limit, existingFile: &existingFile) {
-                return (image, existingFile)
-            }
-        }
-        return (nil, existingFile)
+    func usage() async throws -> CacheUsage {
+        _ = await clearing?.result
+        return try await Self.background { [disk] in Result { try disk.usage() } }.get()
     }
 
-    private func cachedVariant(at address: String, limit: Int, existingFile: inout Bool) -> DecodedImage? {
-        if let image = memory.object(forKey: address as NSString),
-           let preview = Self.preview(image, limit: limit) { return preview }
-        let key = Self.cacheKey(for: address)
-        let path = directoryPath + "/" + key
-        // Avoid creating a file URL and a Foundation read error for each
-        // absent size while looking for an older on-disk variant.
-        guard FileManager.default.fileExists(atPath: path) else { return nil }
-        existingFile = true
-        return diskImage(at: URL(fileURLWithPath: path, isDirectory: false), limit: limit)
-    }
-
-    private func directoryRevision() -> DirectoryRevision? {
-        // A second process can add artwork while this request waits. Reuse
-        // the search only while the directory and its entries are unchanged.
-        var info = stat()
-        guard stat(directoryPath, &info) == 0 else { return nil }
-        return DirectoryRevision(inode: info.st_ino,
-                                 modifiedSeconds: info.st_mtimespec.tv_sec,
-                                 modifiedNanoseconds: info.st_mtimespec.tv_nsec,
-                                 statusSeconds: info.st_ctimespec.tv_sec,
-                                 statusNanoseconds: info.st_ctimespec.tv_nsec)
-    }
-
-    func usage() throws -> CacheUsage {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])
-        let bytes = files.reduce(Int64(0)) { total, file in
-            total + Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-        }
-        return CacheUsage(bytes: bytes)
-    }
-
-    /// Existing views may finish loading their image, but requests started
-    /// before the clear cannot refill either disk or memory caches afterwards.
-    func clear() throws {
-        generation += 1
-        artworkRevision &+= 1
+    func clear() async throws {
+        generation &+= 1
+        let next = generation
         inflight.removeAll()
         memory.removeAllObjects()
-        if FileManager.default.fileExists(atPath: directory.path) {
-            let info = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard info.isDirectory == true, info.isSymbolicLink != true else { throw OfflineAudioError.invalidResource }
-            try FileManager.default.removeItem(at: directory)
+        let previous = clearing
+        let clear = Task.detached { [disk] in
+            _ = await previous?.result
+            try await Self.background { Result { try disk.clear(generation: next) } }.get()
         }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        clearing = clear
+        defer { if generation == next { clearing = nil } }
+        try await clear.value
     }
 
     /// Active views own their pixels; evict unused covers before another
@@ -309,14 +380,6 @@ actor ImageCache {
         }
     }
 
-    /// Synchronous in-memory lookup — safe off the actor (`NSCache` is
-    /// thread-safe). Returns nil unless the image is resident in memory; use
-    /// `image(for:)` for disk/network loads.
-    nonisolated func cachedImage(for url: URL) -> PlatformImage? {
-        // Hashing is only necessary for disk filenames, not hot row lookups.
-        memory.object(forKey: url.absoluteString as NSString)?.image
-    }
-
     private static let hex = Array("0123456789abcdef".utf8)
 
     private static func cacheKey(for address: String) -> String {
@@ -337,8 +400,10 @@ actor ImageCache {
 struct CachedImageState {
     private(set) var url: URL?
     private var image: PlatformImage?
+    private(set) var arrivedAsynchronously = false
 
-    init(url: URL? = nil, image: PlatformImage? = nil) {
+    init(url: URL? = nil, image: PlatformImage? = nil, arrivedAsynchronously: Bool = false) {
+        self.arrivedAsynchronously = arrivedAsynchronously
         self.url = url
         self.image = image
     }
@@ -351,6 +416,7 @@ struct CachedImageState {
     mutating func finish(_ image: PlatformImage?, for url: URL) {
         guard self.url == url else { return }
         self.image = image
+        arrivedAsynchronously = true
     }
 }
 
@@ -436,7 +502,7 @@ final class CachedImageStorage: ObservableObject {
     func finish(_ image: PlatformImage?, for url: URL, generation: UInt64? = nil) {
         guard isOnScreen, generation == nil || generation == self.generation,
               state.url == url, state.image(for: url) !== image else { return }
-        pixelState.send(CachedImageState(url: url, image: image))
+        pixelState.send(CachedImageState(url: url, image: image, arrivedAsynchronously: true))
     }
 }
 
@@ -573,10 +639,12 @@ final class CachedImageLayerView: NSView {
         self.animated = animated
         if self.storage !== storage {
             self.storage = storage
+            subscription = nil
             subscription = storage.pixelState.combineLatest(storage.$isOnScreen)
                 .sink { [weak self] state, onScreen in
                     // Published values arrive before storage's properties change.
-                    self?.render(state: state, onScreen: onScreen)
+                    guard let self else { return }
+                    self.render(state: state, onScreen: onScreen, animateArrival: self.subscription != nil)
                 }
         } else {
             render(state: storage.state, onScreen: storage.isOnScreen)
@@ -592,9 +660,14 @@ final class CachedImageLayerView: NSView {
         }
     }
 
-    private func render(state: CachedImageState, onScreen: Bool) {
-        guard onScreen, window != nil, let url,
-              let image = state.image(for: url) ?? ImageCache.shared.cachedImage(for: url) else {
+    private func render(state: CachedImageState, onScreen: Bool, animateArrival: Bool = false) {
+        guard onScreen, window != nil, let url else {
+            clearPixels()
+            return
+        }
+        // While this URL is loading, its delivery owns the reveal. A SwiftUI
+        // update between cache insertion and delivery must not bypass the fade.
+        guard let image = state.url == url ? state.image(for: url) : ImageCache.shared.cachedImage(for: url) else {
             clearPixels()
             return
         }
@@ -608,7 +681,7 @@ final class CachedImageLayerView: NSView {
         displayedImage = image
         // Cached images appear immediately. Only an asynchronous first reveal
         // fades in; upgrading a preview preserves the already visible cover.
-        if isReveal, animated, ImageCache.shared.cachedImage(for: url) == nil,
+        if isReveal, animated, animateArrival, state.url == url, state.arrivedAsynchronously,
            !Platform.isReduceMotionEnabled {
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = 0

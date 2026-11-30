@@ -107,11 +107,9 @@ struct ShortcutSettingsTests {
         window.contentView = coordinator.scrollView
         var collectionPlays = 0
         var selectedRowPlays = 0
-        let content = TrackTable(trackIDs: Array(0..<100), header: AnyView(Text("Playlist")),
+        let content = TrackTable(source: nativeTableTestSource(Array(0..<100)), header: AnyView(Text("Playlist")),
                                  footer: AnyView(Color.clear), headerHeight: 80,
-                                 playCollection: { collectionPlays += 1; return true }) { _ in
-            AnyView(Text("Song"))
-        }
+                                 playCollection: { collectionPlays += 1; return true })
         coordinator.update(content, environment: EnvironmentValues())
         coordinator.scrollView.layoutSubtreeIfNeeded()
         let table = coordinator.table
@@ -144,7 +142,7 @@ struct ShortcutSettingsTests {
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let grid = PlaylistGridResponder()
+        let grid = PlaylistSongCollectionView()
         window.contentView = grid
         grid.isPresented = true
         try #require(window.makeFirstResponder(grid))
@@ -192,8 +190,8 @@ struct ShortcutSettingsTests {
         window.contentView = NSView()
         #expect(!manager.executeAction(.playCurrentPlaylist, in: window))
         window.contentView = coordinator.scrollView
-        var content = TrackTable(trackIDs: [], header: AnyView(Color.clear), footer: AnyView(Color.clear),
-                                 headerHeight: 80) { _ in AnyView(EmptyView()) }
+        var content = TrackTable(source: nativeTableTestSource([]), header: AnyView(Color.clear), footer: AnyView(Color.clear),
+                                 headerHeight: 80)
         coordinator.update(content, environment: EnvironmentValues())
         coordinator.scrollView.layoutSubtreeIfNeeded()
         #expect(!manager.executeAction(.playCurrentPlaylist, in: window))

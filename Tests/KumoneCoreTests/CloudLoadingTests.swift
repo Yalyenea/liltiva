@@ -65,8 +65,8 @@ import Testing
         #expect(restarted.snapshot?.items.first?.artist == "Artist")
         #expect(restarted.snapshot?.items.first?.fileSize == 1024)
         #expect(restarted.snapshot?.items.first?.fileName == nil)
-        #expect(restarted.tracks(matching: "  recording 1002.flac  ").map(\.id) == [1002])
-        #expect(restarted.tracks(matching: "uploaded album").map(\.id) == [1002])
+        #expect(restarted.tracks(matching: "  recording 1002.flac  ")?.map(\.id) == [1002])
+        #expect(restarted.tracks(matching: "uploaded album")?.map(\.id) == [1002])
         #expect(restarted.tracks(matching: "artist") == restarted.tracks)
         #expect(restarted.tracks(matching: " ") == restarted.tracks)
         #expect(await store.load(scope: "b") == nil)
@@ -104,6 +104,33 @@ import Testing
         await model.load()
         #expect(calls == 1)
         #expect(await store.load(scope: "a")?.items.map(\.id) == [2, 3])
+    }
+
+    @Test func cloudSearchKeepsOrderAndRefreshInvalidatesSortedResults() async throws {
+        let root = directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var ids = [1002, 2, 1]
+        let model = CloudContent(snapshots: CloudSnapshotStore(directory: root), accountScope: { "a" },
+                                 accountSession: { "session-a" }, pageLoader: { _, _ in try response(ids) })
+        await model.load()
+        let firstRevision = model.displayRevision
+        #expect(model.tracks(matching: " Artist ", sort: .songName) == nil)
+        await model.prepareOrdering(.songName, revision: firstRevision)
+        #expect(model.tracks(matching: " Artist ", sort: .songName)?.map(\.id) == [1, 2, 1002])
+        #expect(model.tracks.map(\.id) == [1002, 2, 1])
+        #expect(model.tracks(matching: "uploaded album", sort: .songName)?.map(\.id) == [1002])
+        await model.prepareOrdering(.addedOldestFirst, revision: firstRevision)
+        #expect(model.tracks(matching: "artist", sort: .addedOldestFirst)?.map(\.id) == [1, 2, 1002])
+
+        ids = [4, 3]
+        await model.load(force: true)
+        await model.prepareOrdering(.songName, revision: firstRevision)
+        #expect(model.tracks(matching: "artist", sort: .songName) == nil)
+        await model.prepareOrdering(.songName, revision: model.displayRevision)
+        await model.prepareOrdering(.addedOldestFirst, revision: model.displayRevision)
+        #expect(model.tracks(matching: "artist", sort: .songName)?.map(\.id) == [3, 4])
+        #expect(model.tracks(matching: "", sort: .addedOldestFirst)?.map(\.id) == [3, 4])
+        #expect(model.tracks.map(\.id) == [4, 3])
     }
 
     @Test(arguments: [false, true])

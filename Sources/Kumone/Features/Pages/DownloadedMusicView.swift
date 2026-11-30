@@ -1,10 +1,10 @@
+import Observation
 import SwiftUI
 
 /// Only explicitly retained downloads belong here; automatic caches stay private.
 struct DownloadedMusicView: View {
     var collectionID: String?
-    @ObservedObject private var downloads = DownloadManager.shared
-    @Environment(\.openDestination) private var openDestination
+    private let downloads = DownloadManager.shared
     @AppStorage("playlist.songLayout.downloaded") private var songLayout: PlaylistDisplayLayout = .list
     @AppStorage("playlist.sort.downloaded") private var sortOrder: PlaylistTrackSort = .addedNewestFirst
     @State private var filter = ""
@@ -14,50 +14,52 @@ struct DownloadedMusicView: View {
     @State private var pendingRemoval: Set<Int> = []
     @State private var removalScope: String?
     @State private var isRemoving = false
-
-    private var collection: DownloadCollection? { downloads.collections.first { $0.id == collectionID } }
-    private var pageTitle: String { collection?.name ?? String(localized: "已下载") }
-    private var tracks: [Track] { downloads.downloadedSongs(in: collectionID) }
-    private var pendingCount: Int { downloads.pendingJobs.count }
+    @State private var display = DownloadedMusicDisplay()
 
     var body: some View {
-        let tracks = self.tracks
-        let isLoading = !downloads.isReady && downloads.errorMessage == nil
-        let visible = isLoading ? [] : sortOrder.sorted(PlaylistTrackSearch(filter).filtered(tracks))
+        let library = downloads.library
+        let collection = collectionID.flatMap { library.collection(id: $0) }
+        let pageTitle = collection?.name ?? String(localized: "已下载")
+        let content = library.content
+        let source = DownloadedMusicDisplay.Source(revision: content.revision, scope: library.accountScope,
+                                                    collectionID: collectionID, collection: collection)
+        let request = DownloadedMusicDisplay.OrderRequest(source: source, sort: sortOrder)
+        let isLoading = !library.isReady && library.errorMessage == nil
+        let results = display.results(content, request: request, query: filter)
+        let visible = isLoading ? [] : results.tracks
+        let visibleIDs = isLoading ? [] : results.ids
         let trackList = TrackListView(tracks: visible, style: .playlistCompact, source: .none,
                                       selection: isSelecting ? $selectedIDs : nil, offlineOnly: true)
-        PlaylistSongBrowser(layout: songLayout, trackList: trackList) { playAll in
+        PlaylistSongBrowser(layout: songLayout, trackList: trackList, hasSearchField: !isSelecting) { playAll in
             SongCollectionPageHeading(
                 title: pageTitle,
                 subtitle: isSelecting ? String(localized: "已选择 \(selectedIDs.count) 首")
-                    : String(localized: "已下载 \(tracks.count) 首"),
+                    : String(localized: "已下载 \(results.totalCount) 首"),
                 systemImage: "arrow.down"
             ) {
                 EmptyView()
             } actions: {
                 if isSelecting {
                     // Keep the current search results while the search field is hidden.
-                    selectionActions(tracks: visible)
+                    selectionActions(ids: visibleIDs)
                 } else {
                     PlaylistSongActions(playAll: playAll, layout: $songLayout, sortOrder: $sortOrder,
                                         filter: $filter, hasExtraAction: true) {
-                        downloadQueueButton
+                        DownloadQueueButton(library: library)
                     } extra: {
-                        selectionToggleButton(tracks: visible)
+                        selectionToggleButton(hasTracks: !visible.isEmpty)
                     }
                 }
             }
-            .padding(.horizontal, Theme.Layout.contentInset)
-            .padding(.top, 16)
-            .padding(.bottom, 14)
+            .songCollectionHeaderPadding()
         } footer: {
             VStack(alignment: .leading, spacing: 14) {
-                if isLoading {
+                if isLoading || results.isOrdering {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 300)
-                } else if let error = downloads.errorMessage, tracks.isEmpty {
+                } else if let error = library.errorMessage, results.totalCount == 0 {
                     EmptyStateView(icon: "exclamationmark.triangle", title: "无法读取下载", subtitle: LocalizedStringKey(error))
                         .frame(minHeight: 300)
-                } else if tracks.isEmpty {
+                } else if results.totalCount == 0 {
                     EmptyStateView(icon: "arrow.down.circle", title: "还没有下载歌曲")
                         .frame(minHeight: 300)
                 } else if visible.isEmpty {
@@ -74,11 +76,13 @@ struct DownloadedMusicView: View {
         .background(Platform.windowBackgroundColor)
         .navigationTitle(pageTitle)
         .task { await downloads.start(); await downloads.refreshLibrary() }
-        .onChange(of: visible.map(\.id)) { ids in
+        .task(id: request) { await display.prepareOrdering(request) }
+        .onChange(of: results.isOrdering ? nil : visibleIDs) { _, ids in
+            guard let ids else { return }
             selectedIDs.formIntersection(ids)
             if ids.isEmpty { isSelecting = false }
         }
-        .onChange(of: downloads.accountScope) { _ in
+        .onChange(of: source.scope) {
             filter = ""
             selectedIDs = []
             isSelecting = false
@@ -92,8 +96,7 @@ struct DownloadedMusicView: View {
         } message: { Text("歌曲仍会保留在歌单中。") }
     }
 
-    private func selectionActions(tracks: [Track]) -> some View {
-        let ids = Set(tracks.map(\.id))
+    private func selectionActions(ids: Set<Int>) -> some View {
         let candidates = selectedIDs.intersection(ids)
         let allSelected = !ids.isEmpty && candidates == ids
         return SongCollectionActionRow {
@@ -117,7 +120,7 @@ struct DownloadedMusicView: View {
             .help("移除下载")
             .accessibilityIdentifier("remove-selected-downloads")
         } tertiary: {
-            selectionToggleButton(tracks: tracks)
+            selectionToggleButton(hasTracks: !ids.isEmpty)
         } search: {
             Color.clear
         }
@@ -138,7 +141,7 @@ struct DownloadedMusicView: View {
         }
     }
 
-    private func selectionToggleButton(tracks: [Track]) -> some View {
+    private func selectionToggleButton(hasTracks: Bool) -> some View {
         Button {
             selectedIDs = []
             isSelecting.toggle()
@@ -146,13 +149,19 @@ struct DownloadedMusicView: View {
             Image(systemName: isSelecting ? "checkmark" : "checkmark.circle")
         }
         .buttonStyle(SongCollectionActionStyle(iconOnly: true))
-        .disabled(!isSelecting && tracks.isEmpty)
+        .disabled(!isSelecting && !hasTracks)
         .accessibilityLabel(isSelecting ? String(localized: "完成") : String(localized: "选择"))
         .help(isSelecting ? String(localized: "完成") : String(localized: "选择"))
         .accessibilityIdentifier("select-downloads")
     }
+}
 
-    private var downloadQueueButton: some View {
+private struct DownloadQueueButton: View {
+    let library: DownloadLibrary
+    @Environment(\.openDestination) private var openDestination
+
+    var body: some View {
+        let pendingCount = library.pendingCount
         Button {
             openDestination(.downloadTasks)
         } label: {
@@ -161,6 +170,73 @@ struct DownloadedMusicView: View {
         .buttonStyle(SongCollectionActionStyle(iconOnly: true))
         .accessibilityLabel("下载任务")
         .help(pendingCount > 0 ? String(localized: "下载任务") + " · \(pendingCount)" : String(localized: "下载任务"))
+    }
+}
+
+/// The page reuses the order while the search changes and keeps the last result
+/// through selection changes. Cache lifetime follows the individual page.
+@MainActor @Observable
+private final class DownloadedMusicDisplay {
+    struct Source: Equatable {
+        let revision: Int
+        let scope: String?
+        let collectionID: String?
+        let collection: DownloadCollection?
+    }
+
+    struct OrderRequest: Equatable {
+        let source: Source
+        let sort: PlaylistTrackSort
+    }
+
+    struct Results {
+        let tracks: [Track]
+        let ids: Set<Int>
+        let totalCount: Int
+        var isOrdering = false
+    }
+
+    @ObservationIgnored private var source: (key: Source, tracks: [Track])?
+    @ObservationIgnored private var result: (sort: PlaylistTrackSort, query: String, results: Results)?
+    // Store indexes so each visited sort retains just its order, not another song list.
+    private var ordering: (source: Source?, indices: [PlaylistTrackSort: [Int]]) = (nil, [:])
+
+    func results(_ content: DownloadLibrary.Content, request: OrderRequest, query: String) -> Results {
+        let tracks: [Track]
+        if let source, source.key == request.source {
+            tracks = source.tracks
+        } else {
+            let key = request.source
+            tracks = key.collectionID == nil ? content.tracks : key.collection.map { content.songs(in: $0) } ?? []
+            source = (key, tracks)
+            result = nil
+        }
+
+        guard !tracks.isEmpty else { return Results(tracks: [], ids: [], totalCount: 0) }
+        let search = PlaylistTrackSearch(query)
+        if let result, result.sort == request.sort, result.query == search.query { return result.results }
+        let visible: [Track]
+        if request.sort == .addedNewestFirst {
+            visible = search.filtered(tracks)
+        } else {
+            guard ordering.source == request.source, let indices = ordering.indices[request.sort] else {
+                return Results(tracks: [], ids: [], totalCount: tracks.count, isOrdering: true)
+            }
+            visible = indices.compactMap { search.matches(tracks[$0]) ? tracks[$0] : nil }
+        }
+        let results = Results(tracks: visible, ids: Set(visible.lazy.map(\.id)), totalCount: tracks.count)
+        result = (request.sort, search.query, results)
+        return results
+    }
+
+    func prepareOrdering(_ request: OrderRequest) async {
+        guard !Task.isCancelled, let source, source.key == request.source else { return }
+        if ordering.source != request.source { ordering = (request.source, [:]) }
+        guard request.sort != .addedNewestFirst, !source.tracks.isEmpty, ordering.indices[request.sort] == nil else { return }
+        let tracks = source.tracks
+        guard let indices = try? await request.sort.sortedInBackground(Array(tracks.indices), by: { tracks[$0] }),
+              !Task.isCancelled, self.source?.key == request.source, ordering.source == request.source else { return }
+        ordering.indices[request.sort] = indices
     }
 }
 
@@ -175,28 +251,24 @@ struct DownloadTasksView: View {
         case retry, cancel
     }
 
-    private var displayedJobs: [DownloadJob] {
-        let jobs = downloads.pendingJobs
-        return jobs.filter { $0.status.isWorking } + jobs.filter { !$0.status.isWorking }
-    }
-
     var body: some View {
+        let jobs = downloads.pendingJobs
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 AdaptiveStack(horizontalMinimum: 440, spacing: 12) {
-                    Text("任务：\(downloads.pendingJobs.count)")
+                    Text("任务：\(jobs.count)")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                     HStack(spacing: 10) {
                         taskButton(
                             "全部暂停", icon: "pause.fill",
-                            enabled: downloads.pendingJobs.contains {
+                            enabled: jobs.contains {
                                 [.queued, .resolving, .downloading, .waitingNetwork].contains($0.status)
                             }
                         ) {
                             Task { await downloads.pauseAll() }
                         }
                         taskButton(
-                            "继续全部", icon: "play.fill", enabled: downloads.pendingJobs.contains { $0.status.canResume }
+                            "继续全部", icon: "play.fill", enabled: jobs.contains { $0.status.canResume }
                         ) {
                             let count = downloads.pendingJobs.filter { $0.status.canResume }.count
                             MeteredDownloadCenter.shared.request(bulk: true, count: count, network: downloads.network) {
@@ -217,19 +289,20 @@ struct DownloadTasksView: View {
                         }
                         .fixedSize()
                         .accessibilityLabel("更多下载操作")
-                        .disabled(downloads.pendingJobs.isEmpty)
+                        .disabled(jobs.isEmpty)
                     }
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
                 .padding(.top, 12)
 
-                if downloads.pendingJobs.isEmpty {
+                if jobs.isEmpty {
                     EmptyStateView(icon: "arrow.down.circle", title: "暂无下载任务")
                         .frame(minHeight: 300)
                 } else {
                     LazyVStack(spacing: 8) {
-                        ForEach(displayedJobs) { job in
-                            DownloadTaskRow(job: job, manager: downloads, progress: downloads.progress)
+                        ForEach(jobs.filter { $0.status.isWorking } + jobs.filter { !$0.status.isWorking }) { job in
+                            DownloadTaskRow(job: job, manager: downloads, progress: downloads.progress.state(for: job.id),
+                                            network: downloads.network)
                         }
                     }
                     .padding(.horizontal, Theme.Layout.contentInset - 10)
@@ -300,12 +373,13 @@ struct DownloadTasksView: View {
 
 private struct DownloadTaskRow: View {
     let job: DownloadJob
-    @ObservedObject var manager: DownloadManager
-    @ObservedObject var progress: DownloadProgress
+    let manager: DownloadManager
+    let progress: DownloadJobProgress
+    let network: DownloadNetworkState
     @State private var isHovering = false
     @ScaledMetric(relativeTo: .body) private var artworkSize: CGFloat = 42
     private var waitsForWiFi: Bool {
-        job.status == .waitingNetwork && manager.network.connected && !manager.network.permits(job)
+        job.status == .waitingNetwork && network.connected && !network.permits(job)
     }
 
     var body: some View {
@@ -331,20 +405,7 @@ private struct DownloadTaskRow: View {
                     }
                     control("xmark", title: "取消下载") { Task { await manager.cancel(job.id) } }
                 }
-                let value = progress.values[job.id]
-                let received = value?.received ?? job.receivedBytes
-                let expected = value?.expected ?? job.expectedBytes
-                if [.downloading, .waitingNetwork, .paused].contains(job.status), expected > 0 {
-                    ProgressView(value: min(1, Double(received) / Double(expected)))
-                        .tint(Theme.accent).controlSize(.small)
-                }
-                AdaptiveStack(horizontalMinimum: 380, spacing: 4) {
-                    Text(job.errorMessage ?? (waitsForWiFi ? String(localized: "等待 Wi-Fi") : job.status.label))
-                    if expected > 0 {
-                        Text("\(ByteCountFormatter.string(fromByteCount: received, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: expected, countStyle: .file))")
-                            .monospacedDigit()
-                    }
-                }.font(.system(size: 11)).foregroundStyle(.secondary)
+                DownloadTaskProgress(job: job, waitsForWiFi: waitsForWiFi, progress: progress)
                 if waitsForWiFi {
                     Button("使用当前网络下载") { Task { await manager.resume(job.id, allowsMetered: true) } }
                         .font(.system(size: 11.5)).buttonStyle(.plain).foregroundStyle(Theme.accent)
@@ -366,6 +427,30 @@ private struct DownloadTaskRow: View {
         .buttonStyle(.pressable)
         .foregroundStyle(.secondary)
         .accessibilityLabel(title)
+    }
+}
+
+private struct DownloadTaskProgress: View {
+    let job: DownloadJob
+    let waitsForWiFi: Bool
+    @ObservedObject var progress: DownloadJobProgress
+
+    var body: some View {
+        let received = progress.value?.received ?? job.receivedBytes
+        let expected = progress.value?.expected ?? job.expectedBytes
+        VStack(alignment: .leading, spacing: 6) {
+            if [.downloading, .waitingNetwork, .paused].contains(job.status), expected > 0 {
+                ProgressView(value: min(1, Double(received) / Double(expected)))
+                    .tint(Theme.accent).controlSize(.small)
+            }
+            AdaptiveStack(horizontalMinimum: 380, spacing: 4) {
+                Text(job.errorMessage ?? (waitsForWiFi ? String(localized: "等待 Wi-Fi") : job.status.label))
+                if expected > 0 {
+                    Text("\(ByteCountFormatter.string(fromByteCount: received, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: expected, countStyle: .file))")
+                        .monospacedDigit()
+                }
+            }.font(.system(size: 11)).foregroundStyle(.secondary)
+        }
     }
 }
 

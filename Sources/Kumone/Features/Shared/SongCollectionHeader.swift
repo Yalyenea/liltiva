@@ -53,10 +53,18 @@ struct SongCollectionHeader<Artwork: View, Metadata: View, Summary: View, Action
 /// the AppKit field editor and its selection across window resizes.
 struct SongCollectionHeaderLayout: Layout {
     static func coverSide(for width: CGFloat) -> CGFloat { width >= 552 ? 112 : 76 }
+    private static func contentHeight(for width: CGFloat) -> CGFloat { coverSide(for: width) == 112 ? 112 : 120 }
+    static let topInset: CGFloat = 16
+    static let bottomInset: CGFloat = 14
+
+    /// Table and grid can reserve the exact height before their hosting view is attached.
+    static func pageHeight(for viewportWidth: CGFloat) -> CGFloat {
+        topInset + contentHeight(for: viewportWidth - 2 * Theme.Layout.contentInset) + bottomInset
+    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 552
-        return CGSize(width: width, height: Self.coverSide(for: width) == 112 ? 112 : 120)
+        return CGSize(width: width, height: Self.contentHeight(for: width))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -168,6 +176,12 @@ private struct CollectionPlaybackHint: ViewModifier {
 }
 
 extension View {
+    func songCollectionHeaderPadding() -> some View {
+        padding(.horizontal, Theme.Layout.contentInset)
+            .padding(.top, SongCollectionHeaderLayout.topInset)
+            .padding(.bottom, SongCollectionHeaderLayout.bottomInset)
+    }
+
     func collectionPlaybackHint() -> some View {
         modifier(CollectionPlaybackHint())
     }

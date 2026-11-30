@@ -134,7 +134,7 @@ struct SearchView: View {
         if !model.matchesCurrentAccount {
             ProgressView().frame(maxWidth: .infinity, minHeight: 300)
         } else if model.tab == .songs, !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
-            TrackListScrollView(trackIDs: model.songs.map(\.id)) {
+            TrackListScrollView(trackList: TrackListView(tracks: model.songs)) {
                 VStack(spacing: 20) {
                     tabPicker
                     if model.isLoading && currentEmpty {
@@ -142,9 +142,6 @@ struct SearchView: View {
                     }
                     retryError
                 }
-            } rows: { layout in
-                TrackListView(tracks: model.songs, layout: layout)
-                    .padding(.horizontal, Theme.Layout.contentInset - 10)
             } footer: {
                 PlayerClearanceSpacer()
             }

@@ -9,17 +9,20 @@ struct DailySongsView: View {
     @EnvironmentObject private var account: AccountStore
 
     var body: some View {
-        let displayed = filteredTracks
+        OrderedPlaylistEntries(entries: tracks, order: sortOrder, track: { $0 }) { ordered, sorting in
+            page(displayed: PlaylistTrackSearch(filter).filtered(ordered), sorting: sorting)
+        }
+    }
+
+    private func page(displayed: [Track], sorting: Bool) -> some View {
         let trackList = TrackListView(tracks: displayed, style: .playlistCompact, source: .daily, context: .daily,
                                       recommendationContext: .daily, onRecommendationReduced: replaceRecommendation)
-        PlaylistSongBrowser(layout: songLayout, trackList: trackList) { playAll in
+        return PlaylistSongBrowser(layout: songLayout, trackList: trackList) { playAll in
             header(playAll: playAll)
-                .padding(.horizontal, Theme.Layout.contentInset)
-                .padding(.top, 16)
-                .padding(.bottom, 14)
+                .songCollectionHeaderPadding()
         } footer: {
             VStack(spacing: 16) {
-                status(resultsAreEmpty: displayed.isEmpty)
+                status(resultsAreEmpty: displayed.isEmpty, sorting: sorting)
                 PlayerClearanceSpacer()
             }
         }
@@ -29,8 +32,8 @@ struct DailySongsView: View {
     }
 
     @ViewBuilder
-    private func status(resultsAreEmpty: Bool) -> some View {
-        if model.isLoading {
+    private func status(resultsAreEmpty: Bool, sorting: Bool) -> some View {
+        if model.isLoading || sorting {
             ProgressView().frame(maxWidth: .infinity, minHeight: 300)
         } else if account.authenticatedAccountID == nil {
             ErrorStateView(message: String(localized: "登录后才能查看每日推荐")) { Task { await load() } }
@@ -90,19 +93,18 @@ struct DailySongsView: View {
         }
     }
 
-    private var dateString: String {
-        let fmt = DateFormatter()
-        fmt.locale = .current
-        fmt.setLocalizedDateFormatFromTemplate("MMMdEEEE")
-        return fmt.string(from: .now)
-    }
+    @MainActor private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = .autoupdatingCurrent
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.setLocalizedDateFormatFromTemplate("MMMdEEEE")
+        return formatter
+    }()
+
+    private var dateString: String { Self.dateFormatter.string(from: .now) }
 
     private var tracks: [Track] {
         model.scope == account.offlineScope && account.authenticatedAccountID != nil ? model.value ?? [] : []
-    }
-
-    private var filteredTracks: [Track] {
-        sortOrder.sorted(PlaylistTrackSearch(filter).filtered(tracks))
     }
 
     private func replaceRecommendation(_ rejected: Track, with replacement: Track) {

@@ -26,6 +26,19 @@ private final class DeferredImageProtocol: URLProtocol, @unchecked Sendable {
 
 @Suite("Image cache clearing", .serialized)
 struct ImageCacheClearTests {
+    @Test func sharedStoresUseIsolatedTestStorage() throws {
+        let runs = URL(fileURLWithPath: "../../.tmp/unit-tests", isDirectory: true,
+                       relativeTo: URL(fileURLWithPath: #filePath)).standardizedFileURL
+        let root = KumonePaths.applicationSupport
+        // Check the boundary before touching the shared instances. A failed
+        // test must never open the user's cache as part of its diagnosis.
+        try #require(root.deletingLastPathComponent().standardizedFileURL == runs)
+        #expect(ImageCache.shared.directory == root.appendingPathComponent("images", isDirectory: true))
+        #expect(AudioCache.shared.directory.path.hasPrefix(root.path + "/"))
+        #expect(KumonePaths.mediaCache.path.hasPrefix(root.path + "/"))
+        #expect(OfflineStore.shared.directory.path.hasPrefix(root.path + "/"))
+    }
+
     private let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5XkAAAAASUVORK5CYII=")!
 
     private func pendingRequest() async throws -> DeferredImageProtocol {
@@ -312,6 +325,31 @@ struct ImageCacheClearTests {
         visibility.update(isVisible: true, isOnScreen: true)
         storage.reset(for: nextURL, image: image)
         #expect(view.layer?.contents == nil)
+    }
+
+    @Test @MainActor func asyncDeliveryFadesOnlyOnItsFirstReveal() throws {
+        _ = NSApplication.shared
+        let url = URL(string: "https://example.test/async-reveal.png")!
+        let storage = CachedImageStorage(url: url, visibility: MainWindowVisibility())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 48, height: 48),
+                              styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = CachedImageLayerView(frame: window.contentView!.bounds)
+        window.contentView?.addSubview(view)
+        view.update(storage: storage, url: url, animated: true)
+        let image = try #require(NSImage(data: png))
+        storage.reset(for: url, image: image)
+        #expect(view.layer?.animation(forKey: "reveal") == nil)
+
+        storage.reset(for: url)
+        storage.finish(image, for: url)
+        #expect(view.layer?.contents != nil)
+        #expect((view.layer?.animation(forKey: "reveal") != nil) == !Platform.isReduceMotionEnabled)
+        view.removeFromSuperview()
+        window.contentView?.addSubview(view)
+        #expect(view.layer?.contents != nil)
+        #expect(view.layer?.animation(forKey: "reveal") == nil)
     }
 
     @Test @MainActor func returningRequiresFreshPixelsEvenWhenSwiftUIMissesTheHiddenInterval() {

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import KumoneCore
@@ -15,6 +16,112 @@ import Testing
         let json: [String: Any] = ["playlist": ["id": 1, "name": "Fixture", "trackCount": ids.count,
             "trackIds": ids.map { ["id": $0] }, "tracks": loaded.map { ["id": $0, "name": "Track \($0)", "dt": 3000] }]]
         return try JSONDecoder().decode(NeteaseAPI.PlaylistDetailResponse.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    @Test func compressedLargeSnapshotRoundTripsAndReusesDecodedTracksUntilFileChanges() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PlaylistSnapshotStore(directory: root)
+        let ids = Array(1...10_000)
+        let detail = try response(ids: ids, loaded: ids).playlist
+        let privilege = TrackPrivilege(id: 17, fee: 1, pl: 0, st: -1, cs: false, maxbr: 320_000)
+        let snapshot = PlaylistSnapshot(detail: detail, privileges: [17: privilege], savedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        let token = try #require(await store.beginRefresh(id: 1, scope: "a", background: false))
+        try await store.save(snapshot, scope: "a", token: token)
+        let url = root.appendingPathComponent(OfflineMetadataStore.key("a")).appendingPathComponent("1.json")
+        let data = try Data(contentsOf: url)
+        let legacy = try JSONEncoder().encode(snapshot)
+        let ordinaryTrack = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(detail.tracks[0])) as? [String: Any])
+        #expect(ordinaryTrack["fee"] as? Int == 0 && ordinaryTrack["tns"] as? [String] == [])
+        #expect(data.starts(with: Data("LPS1".utf8)))
+        #expect(data.count < legacy.count / 2)
+
+        let reader = PlaylistSnapshotStore(directory: root)
+        let cold = try #require(await reader.load(id: 1, scope: "a"))
+        let hot = try #require(await reader.load(id: 1, scope: "a"))
+        #expect(cold.detail == detail && cold.privileges == snapshot.privileges && cold.savedAt == snapshot.savedAt)
+        // While both values are retained the same storage proves an actual
+        // decoded cache hit without making a wall-clock assertion.
+        #expect(cold.detail.tracks.withUnsafeBufferPointer { lhs in
+            hot.detail.tracks.withUnsafeBufferPointer { rhs in lhs.baseAddress == rhs.baseAddress }
+        })
+        #expect(await reader.load(id: 1, scope: "b") == nil)
+
+        var olderFormat = snapshot
+        olderFormat.remove([17])
+        try JSONEncoder().encode(olderFormat).write(to: url, options: .atomic)
+        let replaced = try #require(await reader.load(id: 1, scope: "a"))
+        #expect(replaced.detail == olderFormat.detail && replaced.privileges == [:] && replaced.savedAt == snapshot.savedAt)
+        try FileManager.default.removeItem(at: url)
+        #expect(await reader.load(id: 1, scope: "a") == nil)
+    }
+
+    @Test func concurrentRemovalsOnTheSameFilePersistBothChanges() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PlaylistSnapshotStore(directory: root)
+        let detail = try response(ids: [1, 2, 3], loaded: [1, 2, 3]).playlist
+        let token = try #require(await store.beginRefresh(id: 1, scope: "a", background: false))
+        try await store.save(.init(detail: detail, privileges: [:]), scope: "a", token: token)
+        async let first: Void = store.remove(trackID: 1, playlistID: 1, scope: "a")
+        async let second: Void = store.remove(trackID: 2, playlistID: 1, scope: "a")
+        _ = try await (first, second)
+        // The in-flight network refresh may still submit its original membership.
+        try await store.save(.init(detail: detail, privileges: [:]), scope: "a", token: token)
+        let reopened = PlaylistSnapshotStore(directory: root)
+        let saved = try #require(await reopened.load(id: 1, scope: "a"))
+        #expect(saved.detail.trackCount == 1 && saved.detail.tracks.map(\.id) == [3] && saved.isComplete)
+    }
+
+    @Test func removingFromTruncatedMembershipCountsOnlyPresentOccurrences() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PlaylistSnapshotStore(directory: root)
+        var partial = try response(ids: [1, 2, 2], loaded: [1, 2])
+        var detail = partial.playlist
+        detail.trackCount = 10
+        partial = .init(playlist: detail, privileges: nil)
+        let model = PlaylistContent(playlistID: 1, snapshots: store, accountScope: { "a" }, detailLoader: { _ in partial })
+        await model.load()
+        var disjoint = detail
+        disjoint.trackIds = [TrackIDRef(id: 1)]
+        disjoint.tracks = [detail.tracks[1], detail.tracks[1]]
+        disjoint.removeTracks([1, 2])
+        #expect(disjoint.trackCount == 7 && disjoint.trackIds.isEmpty && disjoint.tracks.isEmpty)
+        let track = detail.tracks[1]
+        await model.remove(track)
+        await model.remove(track)
+        #expect(model.detail?.trackCount == 8 && !model.canDownloadAll)
+        let saved = try #require(await store.load(id: 1, scope: "a"))
+        #expect(saved.detail.trackIds.map(\.id) == [1] && saved.detail.trackCount == 8 && !saved.isComplete)
+    }
+
+    @Test func membershipChecksReorderedDuplicatesMissingAndExtraIDs() throws {
+        var detail = try response(ids: [2, 1, 2], loaded: [1, 2, 3]).playlist
+        let songs = detail.tracks
+        #expect(detail.hasCompleteMembership(for: [songs[0], songs[1]]))
+        #expect(!detail.hasCompleteMembership(for: [songs[1], songs[1]]))
+        #expect(!detail.hasCompleteMembership(for: songs))
+        detail.trackCount = 4
+        #expect(!detail.hasCompleteMembership(for: songs))
+        detail.trackCount = 0
+        detail.trackIds = []
+        #expect(detail.hasCompleteMembership(for: []))
+        #expect(!detail.hasCompleteMembership(for: [songs[0]]))
+    }
+
+    @Test func paginationPreservesSparseCachedTailAndDistantDuplicateWithoutRefetch() async throws {
+        let ids = Array(1...504) + [2, 502]
+        let initial = try response(ids: ids, loaded: [504, 1])
+        var requested: [Int] = []
+        let model = PlaylistContent(playlistID: 1, snapshots: nil, accountScope: { nil }, detailLoader: { _ in initial },
+            tracksLoader: { chunk in
+                requested += chunk
+                return .init(songs: try response(ids: chunk, loaded: chunk.reversed()).playlist.tracks, privileges: nil)
+            })
+        await model.load()
+        #expect(requested == Array(2...503))
+        #expect(model.tracks.map(\.id) == ids && model.canDownloadAll)
     }
 
     @Test func freshBackgroundSnapshotSkipsTheNetworkButForegroundStillRefreshes() async throws {
@@ -183,6 +290,16 @@ import Testing
         let request = Task { await model.load() }
         for _ in 0..<200 where !gate.entered { try await Task.sleep(for: .milliseconds(5)) }
         try #require(gate.entered)
+        // While the third page is outstanding, the first page checkpoint must
+        // reach disk even though the loader no longer waits for each write.
+        let reader = PlaylistSnapshotStore(directory: root)
+        var checkpoint: PlaylistSnapshot?
+        for _ in 0..<200 {
+            checkpoint = await reader.load(id: 1, scope: "a")
+            if checkpoint?.detail.tracks.count == 501 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(checkpoint?.detail.tracks.map(\.id) == Array(1...501))
         if cancelled { request.cancel() }
         gate.open()
         await request.value
@@ -213,6 +330,32 @@ import Testing
         await request.value
         #expect(model.tracks.map(\.id) == [1, 2, 3] && model.errorMessage != nil)
         #expect(await store.load(id: 1, scope: "a")?.detail.tracks.map(\.id) == [1, 2, 3])
+    }
+
+    @Test func refreshKeepsSortedRowsUntilTheNewOrderIsReadyAndClearsAnEmptyPlaylist() async throws {
+        var latest = try response(ids: [1, 2], loaded: [1, 2])
+        let model = PlaylistContent(playlistID: 1, snapshots: nil, accountScope: { nil }, detailLoader: { _ in latest })
+        model.sortOrder = .addedOldestFirst
+        await model.load()
+        await model.waitForOrdering()
+        #expect(model.filteredTracks.map(\.id) == [2, 1])
+
+        // The loading flag is published synchronously just after the first
+        // response, before its replacement sort can complete on the main actor.
+        var visibleAtRefresh: [[Int]] = []
+        let observation = model.$isLoading.dropFirst().sink { loading in
+            if !loading { visibleAtRefresh.append(model.filteredTracks.map(\.id)) }
+        }
+        defer { observation.cancel() }
+        latest = try response(ids: [2, 3], loaded: [2, 3])
+        await model.load(background: true)
+        await model.waitForOrdering()
+        #expect(!visibleAtRefresh.isEmpty && visibleAtRefresh.allSatisfy { !$0.isEmpty })
+        #expect(model.filteredTracks.map(\.id) == [3, 2])
+
+        latest = try response(ids: [], loaded: [])
+        await model.load(background: true)
+        #expect(model.filteredTracks.isEmpty)
     }
 
     @Test func refreshHandlesSameCountReorderingReplacementAndEmptyPlaylist() async throws {
@@ -301,6 +444,7 @@ import Testing
         #expect(phone.tracks.map(\.id) == [1, 2] && phone.canDownloadAll)
         #expect(carPlay.tracks.map(\.id) == [1, 3] && carPlay.canDownloadAll)
         #expect(await store.load(id: 1, scope: "a")?.detail.tracks.map(\.id) == [1, 3])
+        #expect(await store.beginRefresh(id: 1, scope: "a", background: true) != nil)
     }
 
     @Test func aSupersededForegroundLoadStillHonorsCancellation() async throws {

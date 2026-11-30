@@ -80,9 +80,7 @@ actor AudioCache {
 
     init(cacheDirectory: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
-        self.cacheDirectory = cacheDirectory ?? fileManager.urls(
-            for: .cachesDirectory, in: .userDomainMask
-        )[0].appendingPathComponent("im.missuo.Kumone/audio", isDirectory: true)
+        self.cacheDirectory = cacheDirectory ?? KumonePaths.networkCache.appendingPathComponent("audio", isDirectory: true)
         partialDirectory = self.cacheDirectory.appendingPathComponent("partial", isDirectory: true)
     }
 

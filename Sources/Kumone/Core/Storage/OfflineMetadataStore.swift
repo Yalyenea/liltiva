@@ -24,7 +24,7 @@ actor OfflineMetadataStore {
         return String(decoding: name, as: UTF8.self)
     }
 
-    private func folder(_ scope: String) -> URL { directory.appendingPathComponent(Self.key(scope), isDirectory: true) }
+    private nonisolated func folder(_ scope: String) -> URL { directory.appendingPathComponent(Self.key(scope), isDirectory: true) }
 
     func save(track: Track, scope: String) throws {
         try write(JSONEncoder().encode(track), to: folder(scope).appendingPathComponent("track-\(track.id).json"))
@@ -46,7 +46,11 @@ actor OfflineMetadataStore {
 
     func saveArtwork(_ data: Data, url: URL, scope: String) throws {
         guard data.count <= 12 * 1024 * 1024,
-              let image = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceCreateImageAtIndex(image, 0, nil) != nil else {
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetStatus(source) == .statusComplete,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              (properties[kCGImagePropertyPixelWidth] as? Int ?? 0) > 0,
+              (properties[kCGImagePropertyPixelHeight] as? Int ?? 0) > 0 else {
             throw OfflineAudioError.invalidResource
         }
         try write(data, to: artworkURL(url, scope: scope))
@@ -132,7 +136,7 @@ actor OfflineMetadataStore {
         return (original, data)
     }
 
-    private func artworkURL(_ url: URL, scope: String) -> URL {
+    nonisolated func artworkURL(_ url: URL, scope: String) -> URL {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let queryItems = components?.queryItems?.filter { $0.name != "param" }
         components?.queryItems = queryItems

@@ -232,6 +232,7 @@ struct MainWindow: View {
         // One persistent transport sits above both page surfaces, so opening
         // Now Playing never duplicates controls or hides its queue panel.
         .playerChrome()
+        .trackCollectionSheet()
         .background(NowPlayingActivityMonitor(
             controller: nowPlayingIdle,
             isEnabled: player.showNowPlaying && windowVisibility.isOnScreen
@@ -646,7 +647,6 @@ struct MainWindowConfigurator: NSViewRepresentable {
         private func reassertChromeState() {
             window?.titleVisibility = .hidden
             applyWindowToolbarVisibility()
-            refreshWindowVisibility()
         }
 
         func requestAmbientBackgroundConfiguration(
@@ -677,9 +677,7 @@ struct MainWindowConfigurator: NSViewRepresentable {
             if let window {
                 ambientAppearance.updateLayout(in: window)
                 titlebar.updateLayout(in: window)
-                window.contentView?.disableFocusRingsRecursively()
             }
-            refreshWindowVisibility()
         }
 
         func windowDidResize(_ notification: Notification) {
@@ -688,7 +686,6 @@ struct MainWindowConfigurator: NSViewRepresentable {
                 ambientAppearance.updateLayout(in: window)
                 titlebar.updateLayout(in: window)
             }
-            refreshWindowVisibility()
         }
 
         // Hide instead of close; keep the scene alive.

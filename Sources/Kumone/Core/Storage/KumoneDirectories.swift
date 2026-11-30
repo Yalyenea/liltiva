@@ -5,18 +5,16 @@ import Foundation
 enum KumoneDirectories {
     /// `~/Library/Application Support/Kumone/<sub>`, created on first use.
     static func applicationSupport(_ sub: String? = nil) -> URL {
-        directory(for: .applicationSupportDirectory, sub: sub)
+        directory(in: KumonePaths.applicationSupport, sub: sub)
     }
 
     /// `~/Library/Caches/Kumone/<sub>`, created on first use.
     static func caches(_ sub: String? = nil) -> URL {
-        directory(for: .cachesDirectory, sub: sub)
+        directory(in: KumonePaths.mediaCache, sub: sub)
     }
 
-    private static func directory(for base: FileManager.SearchPathDirectory, sub: String?) -> URL {
-        var url = FileManager.default.urls(for: base, in: .userDomainMask)[0]
-            .appendingPathComponent("Kumone", isDirectory: true)
-        if let sub { url.appendPathComponent(sub, isDirectory: true) }
+    private static func directory(in base: URL, sub: String?) -> URL {
+        let url = sub.map { base.appendingPathComponent($0, isDirectory: true) } ?? base
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

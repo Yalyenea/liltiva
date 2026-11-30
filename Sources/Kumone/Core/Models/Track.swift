@@ -55,7 +55,11 @@ struct Track: Codable, Hashable, Identifiable {
     /// Some endpoints (cloudsearch, FM) embed the privilege in the track itself.
     let embeddedPrivilege: TrackPrivilege?
 
-    var artistNames: String { artists.map(\.name).joined(separator: " / ") }
+    var artistNames: String {
+        guard let first = artists.first else { return "" }
+        if artists.count == 1 { return first.name }
+        return artists.lazy.map(\.name).joined(separator: " / ")
+    }
     var duration: TimeInterval { TimeInterval(durationMS) / 1000 }
     var subtitle: String? { transNames.first ?? alias.first }
 
@@ -92,18 +96,21 @@ struct Track: Codable, Hashable, Identifiable {
         embeddedPrivilege = try? c.decode(TrackPrivilege.self, forKey: .privilege)
     }
 
+    static let compactSnapshotCoding = CodingUserInfoKey(rawValue: "playlistSnapshotCompactTracks")!
+
     func encode(to encoder: Encoder) throws {
+        let compact = encoder.userInfo[Self.compactSnapshotCoding] as? Bool == true
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
         try c.encode(name, forKey: .name)
-        try c.encode(artists, forKey: .ar)
+        if !compact || !artists.isEmpty { try c.encode(artists, forKey: .ar) }
         try c.encode(album, forKey: .al)
-        try c.encode(durationMS, forKey: .dt)
-        try c.encode(alias, forKey: .alia)
-        try c.encode(transNames, forKey: .tns)
-        try c.encode(fee, forKey: .fee)
-        try c.encode(mvID, forKey: .mv)
-        try c.encode(trackNo, forKey: .no)
+        if !compact || durationMS != 0 { try c.encode(durationMS, forKey: .dt) }
+        if !compact || !alias.isEmpty { try c.encode(alias, forKey: .alia) }
+        if !compact || !transNames.isEmpty { try c.encode(transNames, forKey: .tns) }
+        if !compact || fee != 0 { try c.encode(fee, forKey: .fee) }
+        if !compact || mvID != 0 { try c.encode(mvID, forKey: .mv) }
+        if !compact || trackNo != 0 { try c.encode(trackNo, forKey: .no) }
         try c.encodeIfPresent(disc, forKey: .cd)
         if isCloud { try c.encode([String: String](), forKey: .pc) }
         if noCopyright { try c.encode([String: String](), forKey: .noCopyrightRcmd) }

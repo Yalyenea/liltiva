@@ -319,6 +319,13 @@ final class ShortcutManager: ObservableObject {
     func handleKeyEvent(_ event: NSEvent) -> Bool {
         let currentModifiers = UserShortcut.ShortcutModifiers(nsFlags: event.modifierFlags)
 
+        // Horizontal movement is native grid navigation, independent of the seek bindings.
+        if currentModifiers.isEmpty, [123, 124].contains(event.keyCode),
+           let grid = event.window?.firstResponder as? PlaylistSongCollectionView,
+           grid === playlistTarget(in: event.window) {
+            return grid.performPlaylistShortcut(event.keyCode == 123 ? .selectPreviousRow : .selectNextRow, byRow: false)
+        }
+
         // We handle some keys only if not editing text
         let editingText = event.window?.firstResponder is NSText
 
@@ -333,19 +340,20 @@ final class ShortcutManager: ObservableObject {
             }
 
             if event.charactersIgnoringModifiers?.lowercased() == shortcut.key && currentModifiers == shortcut.modifiers {
-                // Left and right move between cards only while the grid owns keyboard focus.
-                if currentModifiers.isEmpty, let grid = event.window?.firstResponder as? PlaylistGridResponder,
-                   !PlayerService.shared.showNowPlaying, !PopupPresentation.isPresented, event.window?.attachedSheet == nil,
-                   grid === PlaylistGridResponder.active(in: event.window) {
-                    if action == .seekBackward, event.keyCode == 123 { return grid.perform?(.selectPreviousRow, false) == true }
-                    if action == .seekForward, event.keyCode == 124 { return grid.perform?(.selectNextRow, false) == true }
-                }
                 let verticalArrow = currentModifiers.isEmpty && [125, 126].contains(event.keyCode)
                 return executeAction(action, in: event.window, byGridRow: verticalArrow)
             }
         }
 
         return false
+    }
+
+    private func playlistTarget(in window: NSWindow?) -> (any PlaylistShortcutTarget)? {
+        guard !PlayerService.shared.showNowPlaying, !PopupPresentation.isPresented,
+              let window, window.attachedSheet == nil else { return nil }
+        return window.contentView?.descendant(of: (any PlaylistShortcutTarget).self) {
+            $0.isPresented && !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty
+        }
     }
 
     @discardableResult
@@ -359,24 +367,9 @@ final class ShortcutManager: ObservableObject {
             NotificationCenter.default.post(name: .focusLibrarySearch, object: window)
             return true
         case .searchPlaylist, .selectPreviousRow, .selectNextRow, .playSelectedRow, .playCurrentPlaylist:
-            guard !player.showNowPlaying, !PopupPresentation.isPresented, window?.attachedSheet == nil else { return false }
-            if let grid = PlaylistGridResponder.active(in: window) {
-                if let editor = window?.firstResponder as? NSTextView,
-                   grid.searchField?.currentEditor() !== editor { return false }
-                if action == .playSelectedRow, window?.firstResponder !== grid { return false }
-                if action != .searchPlaylist, let control = window?.firstResponder as? NSControl,
-                   control !== grid.searchField { return false }
-                return grid.perform?(action, byGridRow) == true
-            }
-            guard let table = window?.contentView?.descendant(of: TrackTable.SongTable.self,
-                      matching: { !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty }) else { return false }
-            switch action {
-            case .searchPlaylist: return table.focusSearch?() == true
-            case .selectPreviousRow: return table.moveSelection?(false) == true
-            case .selectNextRow: return table.moveSelection?(true) == true
-            case .playCurrentPlaylist: return table.playCollection?() == true
-            default: return table.activateSelection?() == true
-            }
+            guard let target = playlistTarget(in: window),
+                  target.acceptsPlaylistShortcut(action, responder: window?.firstResponder) else { return false }
+            return target.performPlaylistShortcut(action, byRow: byGridRow)
         default: break
         }
         Task { @MainActor in

@@ -32,6 +32,7 @@
 
 ### Fixed
 
+- Keep playlist keyboard navigation on the visible page and preserve the selected song when returning. Grid clicks and context menus now work across the artwork, and hovering over the queue panel no longer highlights songs underneath.
 - Restore NetEase listening-time reporting. Count the time actually played and report the current song’s listening time on normal quit.
 - Use the desktop API and a persistent device ID for song likes to prevent erroneous environment rejections.
 - Keep long track durations on one line in song lists.
@@ -54,6 +55,8 @@
 
 ### Improved
 
+- Reuse native list rows and grid cards while scrolling playlists. Offscreen artwork requests are cancelled when their last visible consumer leaves.
+- Large playlists load the next page while compressed snapshots are saved. Reopening a recently viewed playlist reuses its decoded tracks.
 - Playlist covers expand into the detail header when opened from a card. Reduce Motion shows the header immediately.
 - **macOS**: unify compact headers across playlists, liked songs, daily recommendations and library pages; align text and action positions, and center track numbers and play indicators within song rows.
 - **macOS**: keep click-to-cycle playback order and add a right-click menu for quick selection, including Heartbeat Mode; discard stale recommendation and Personal FM responses after a newer playback choice.
@@ -108,6 +111,7 @@
 
 ### 修复
 
+- 歌单键盘导航只作用于当前页面，返回时保留选中的歌曲。点击或右键点击网格封面都能定位到对应歌曲，鼠标移到队列面板时不再高亮下方的歌曲。
 - 修复网易云听歌时长上报，按实际播放时间统计，正常退出时提交当前歌曲的收听时长。
 - 歌曲红心改用桌面接口和持久设备标识，修复部分歌曲提示「当前环境异常」的问题。
 - 歌曲列表中的长曲目时长保持单行显示。
@@ -130,6 +134,8 @@
 
 ### 改进
 
+- 歌单滚动时复用原生列表行和网格卡片，当最后一个需要封面的视图离开时取消加载。
+- 大歌单在保存压缩快照期间可继续加载下一页，再次打开最近查看的歌单时可复用已解码的曲目。
 - 点击歌单卡片时，封面展开为详情头图。开启「减少动态效果」后直接显示头图。
 - **macOS**：歌单、喜欢、日推和资料库共用紧凑头部，文字与操作位置统一对齐；歌曲序号和播放图标在行内垂直居中。
 - **macOS**：保留单击循环切换播放顺序，右键可快速选择并开启心动模式；后续播放操作会使过时的推荐和私人漫游响应失效。

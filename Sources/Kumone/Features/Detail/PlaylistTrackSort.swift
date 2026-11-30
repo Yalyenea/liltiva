@@ -9,6 +9,21 @@ enum PlaylistTrackSort: String, CaseIterable {
     }
 
     func sorted<Entry>(_ entries: [Entry], by track: (Entry) -> Track) -> [Entry] {
+        sorted(entries, by: track, checking: {})
+    }
+
+    func sortedInBackground(_ tracks: [Track]) async throws -> [Track] {
+        try await sortedInBackground(tracks, by: { $0 })
+    }
+
+    @concurrent func sortedInBackground<Entry: Sendable>(_ entries: [Entry],
+                                                         by track: @Sendable (Entry) -> Track) async throws -> [Entry] {
+        try Task.checkCancellation()
+        return try sorted(entries, by: track, checking: { try Task.checkCancellation() })
+    }
+
+    private func sorted<Entry>(_ entries: [Entry], by track: (Entry) -> Track,
+                               checking: () throws -> Void) rethrows -> [Entry] {
         // The liked playlist is supplied in newest-addition order. Preserve
         // that order or reverse it; song IDs are unrelated to addition time.
         let name: (Track) -> String
@@ -20,7 +35,8 @@ enum PlaylistTrackSort: String, CaseIterable {
         case .artistName: name = { $0.artistNames }
         }
         let named = entries.enumerated().map { (index: $0.offset, entry: $0.element, name: name(track($0.element))) }
-        return named.sorted {
+        return try named.sorted {
+            try checking()
             let comparison = $0.name.localizedStandardCompare($1.name)
             return comparison == .orderedSame ? $0.index < $1.index : comparison == .orderedAscending
         }.map(\.entry)
@@ -28,7 +44,7 @@ enum PlaylistTrackSort: String, CaseIterable {
 }
 
 struct PlaylistTrackSearch {
-    private let query: String
+    let query: String
 
     init(_ filter: String) {
         query = filter.trimmingCharacters(in: .whitespacesAndNewlines)

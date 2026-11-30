@@ -1,5 +1,7 @@
 import Combine
 import Foundation
+import Observation
+import Synchronization
 import Testing
 @testable import KumoneCore
 
@@ -185,12 +187,55 @@ struct DownloadManagerTests {
         await h.manager.refreshOfflineAvailability()
         #expect(h.manager.offlinePlayableTrackIDs(for: "test-account") == [1, 2])
         #expect(h.manager.offlinePlayableTrackIDs(for: "other-account") == [2])
+        let indexChanges = Mutex(0), connectivityChanges = Mutex(0)
+        withObservationTracking {
+            _ = h.manager.offlinePlayableTrackIDs(for: "test-account")
+        } onChange: {
+            indexChanges.withLock { $0 += 1 }
+        }
+        withObservationTracking {
+            _ = h.manager.availability.isConnected
+        } onChange: {
+            connectivityChanges.withLock { $0 += 1 }
+        }
+        h.manager.setNetwork(.init(connected: true, expensive: true, constrained: false))
+        #expect(indexChanges.withLock { $0 } == 0)
+        #expect(connectivityChanges.withLock { $0 } == 0)
         // A stale download record must disappear when the file is removed on disk.
         let lease = try #require(try await h.store.acquire(accountScope: "test-account", trackID: 1, preferredQuality: "exhigh"))
         try await h.store.release(lease)
         try FileManager.default.removeItem(at: lease.url)
         await h.manager.refreshOfflineAvailability()
         #expect(h.manager.offlinePlayableTrackIDs(for: "test-account") == [2])
+        #expect(indexChanges.withLock { $0 } == 1)
+        #expect(connectivityChanges.withLock { $0 } == 0)
+    }
+
+    @Test func offlineVIPCacheAndSelectedOccurrenceUseTheSamePlayableQueueAsTheRow() async throws {
+        let h = try DownloadHarness(online: false, cachedTracks: { [2] })
+        defer { h.close() }
+        let vip = try JSONDecoder().decode(Track.self, from: Data(#"{"id":2,"name":"Cached VIP","fee":1}"#.utf8))
+        await h.manager.refreshCachedTracks()
+        let list = TrackListView(tracks: [h.track, vip, vip])
+        func playable() -> (Track) -> Bool {
+            list.playbackFilter(downloads: h.manager, scope: "test-account", isLoggedIn: false, vipType: 0)
+        }
+        let row = h.manager.trackState(for: vip.id)
+        #expect(row.isOffline && !row.needsNetwork)
+        #expect(h.manager.offlineTracksByID[vip.id] == nil)
+        let queue = try #require(list.playbackQueue(startAt: 2, including: playable()))
+        #expect(queue.tracks.map(\.id) == [2, 2])
+        #expect(queue.index == 1)
+        #expect(list.playbackQueue(startAt: 0, including: playable()) == nil)
+
+        h.manager.setNetwork(.init(connected: true, expensive: false, constrained: false))
+        #expect(!row.isOffline && !row.needsNetwork)
+        #expect(list.playbackQueue(startAt: 2, including: playable()) == nil)
+
+        try await h.store.importFixture(h.fixture.data, descriptor: h.fixture.descriptor)
+        await h.manager.refreshOfflineAvailability()
+        #expect(h.manager.isLocallyPlayable(h.track.id, for: "test-account"))
+        #expect(!h.manager.downloadSnapshot(for: h.track.id, scope: "other-account").value.isOffline)
     }
 
     @Test(arguments: [true, false])
@@ -581,12 +626,18 @@ struct DownloadManagerTests {
         try await waitForDownload { h.transport.started.count == 2 }
         let mine = h.manager.trackState(for: h.track.id), theirs = h.manager.trackState(for: other.id)
         try await waitForDownload { mine.status == .downloading && theirs.status == .downloading }
+        let myJob = h.manager.progress.state(for: try #require(mine.jobID))
+        let theirJob = h.manager.progress.state(for: try #require(theirs.jobID))
+        let libraryRevision = h.manager.library.content.revision
         var myTicks = 0, theirTicks = 0, theirRowTicks = 0, aggregateTicks = 0
+        var myJobTicks = 0, theirJobTicks = 0
         let observers = [
             mine.progress.objectWillChange.sink { _ in myTicks += 1 },
             theirs.progress.objectWillChange.sink { _ in theirTicks += 1 },
             theirs.objectWillChange.sink { _ in theirRowTicks += 1 },
             h.manager.progress.objectWillChange.sink { _ in aggregateTicks += 1 },
+            myJob.objectWillChange.sink { _ in myJobTicks += 1 },
+            theirJob.objectWillChange.sink { _ in theirJobTicks += 1 },
         ]
         defer { observers.forEach { $0.cancel() } }
         let transfer = try #require(h.transport.started.first { $0.resource.descriptor.identity.trackID == h.track.id })
@@ -597,7 +648,11 @@ struct DownloadManagerTests {
         #expect(theirTicks == 0)
         #expect(theirRowTicks == 0)
         #expect(aggregateTicks >= 1)
+        #expect(myJobTicks == 1 && theirJobTicks == 0)
+        #expect(myJob.value == .init(received: total / 2, expected: total))
         #expect(h.manager.progress.values[try #require(mine.jobID)]?.received == total / 2)
+        #expect(h.manager.library.pendingCount == 2)
+        #expect(h.manager.library.content.revision == libraryRevision)
     }
 
     @Test(arguments: [false, true])

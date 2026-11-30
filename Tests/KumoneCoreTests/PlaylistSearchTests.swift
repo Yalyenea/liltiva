@@ -51,7 +51,7 @@ struct PlaylistSearchTests {
         #expect(model.filteredTracks.map(\.id) == [1])
     }
 
-    @Test func offlineAvailabilityCombinesWithSearchAndSort() throws {
+    @Test func offlineAvailabilityCombinesWithSearchAndSort() async throws {
         let model = PlaylistContent(playlistID: 1)
         model.tracks = [
             try track(id: 1, name: "Song 10"),
@@ -60,6 +60,7 @@ struct PlaylistSearchTests {
             try track(id: 4, name: "Song 1"),
         ]
         model.sortOrder = .songName
+        await model.waitForOrdering()
         model.filter = "song"
 
         #expect(model.filteredTracks(availableIDs: [1, 2, 3]).map(\.id) == [2, 1])
@@ -78,7 +79,7 @@ struct PlaylistSearchTests {
         (.albumName, [30, 20, 10]),
         (.artistName, [10, 20, 30]),
     ])
-    func sortsStablyWithoutChangingCanonicalOrder(order: PlaylistTrackSort, expected: [Int]) throws {
+    func sortsStablyWithoutChangingCanonicalOrder(order: PlaylistTrackSort, expected: [Int]) async throws {
         let model = PlaylistContent(playlistID: 1)
         model.tracks = [
             try track(id: 30, name: "Song 10", artist: "B", album: "A"),
@@ -87,6 +88,11 @@ struct PlaylistSearchTests {
         ]
 
         model.sortOrder = order
+        if order != .addedNewestFirst {
+            #expect(model.isOrdering && model.filteredTracks.isEmpty)
+        }
+        await model.waitForOrdering()
+        #expect(!model.isOrdering)
         #expect(model.filteredTracks.map(\.id) == expected)
         #expect(model.tracks.map(\.id) == [30, 10, 20])
     }
@@ -113,10 +119,12 @@ struct PlaylistSearchTests {
         let model = PlaylistContent(playlistID: 1)
         model.tracks = [try track(id: 1, name: "Song 10")]
         model.sortOrder = .songName
+        await model.waitForOrdering()
         model.filter = "song"
 
         let earlier = try track(id: 2, name: "Song 2")
         model.tracks.append(earlier)
+        await model.waitForOrdering()
         #expect(model.filteredTracks.map(\.id) == [2, 1])
 
         model.filter = "10"
@@ -126,6 +134,7 @@ struct PlaylistSearchTests {
         #expect(model.filteredTracks.map(\.id) == [2, 1])
 
         await model.remove(earlier)
+        await model.waitForOrdering()
         #expect(model.filteredTracks.map(\.id) == [1])
     }
 

@@ -427,9 +427,9 @@ final class PlayerService: ObservableObject {
     /// - Parameter context: the place these tracks came from. Supplying it
     ///   lists that place in the Dock menu's recently played section; callers
     ///   playing an ad-hoc selection (search results, a single track) omit it.
-    func play(tracks: [Track], source: PlaySource, startAt track: Track? = nil,
+    func play(tracks: [Track], source: PlaySource, startAt index: Int? = nil,
               context: PlayContext? = nil, preferLocalAudio: Bool = false) {
-        guard !tracks.isEmpty else { return }
+        guard !tracks.isEmpty, index.map(tracks.indices.contains) ?? true else { return }
         cancelContextPlayback()
         if let context { recordRecent(context) }
         isFMMode = false
@@ -447,14 +447,13 @@ final class PlayerService: ObservableObject {
         queue = tracks
         self.source = source
         playNextList.removeAll()
-        let startTrack = track ?? tracks[0]
         switch queueOrder {
         case .listed:
-            currentIndex = tracks.firstIndex(where: { $0.id == startTrack.id }) ?? 0
+            currentIndex = index ?? 0
         case .shuffled:
             // Only an explicit song selection should pin the first track.
-            if let track {
-                reshuffle(keeping: track)
+            if let index {
+                reshuffle(keeping: tracks[index], at: index)
             } else {
                 shuffledQueue = tracks.shuffled()
             }
@@ -1885,9 +1884,9 @@ final class PlayerService: ObservableObject {
 
     // MARK: - Shuffle helpers
 
-    private func reshuffle(keeping first: Track) {
+    private func reshuffle(keeping first: Track, at index: Int? = nil) {
         var rest = queue
-        if let index = rest.firstIndex(where: { $0.id == first.id }) { rest.remove(at: index) }
+        if let index = index ?? rest.firstIndex(where: { $0.id == first.id }) { rest.remove(at: index) }
         rest.shuffle()
         shuffledQueue = [first] + rest
     }

@@ -11,7 +11,7 @@ struct PlayerBar: View {
     @State private var showsSoundEffects = false
     @State private var soundEffectsHeight: CGFloat = 440
     @State private var showsQuality = false
-    @State private var addToPlaylistTrack: Track?
+    @Environment(\.trackCollectionPresenter) private var collectionPresenter
     @State private var compactPanel: CompactPanel?
 
     private enum CompactPanel: Int, Identifiable {
@@ -78,10 +78,6 @@ struct PlayerBar: View {
             }
         }
         .overlay(alignment: .top) { ScrubberLane().offset(y: -7) }
-        // Keep the sheet on the persistent bar so playback can advance underneath it.
-        .sheet(item: $addToPlaylistTrack) { track in
-            AddToPlaylistSheet(track: track)
-        }
     }
 
     private func songInfoSection(compact: Bool) -> some View {
@@ -114,7 +110,7 @@ struct PlayerBar: View {
 
     private func addToPlaylist(_ track: Track) {
         guard account.isLoggedIn else { return openLogin() }
-        addToPlaylistTrack = track
+        collectionPresenter?.track = track
     }
 
     private func artworkButton(size: CGFloat) -> some View {

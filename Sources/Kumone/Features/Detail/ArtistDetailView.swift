@@ -116,11 +116,9 @@ struct ArtistDetailView: View {
         let context: PlayContext? = artist.map {
             isPopular ? .artist(id: artistID, name: $0.name) : .artistSongs(id: artistID, name: $0.name)
         }
-        return TrackListScrollView(trackIDs: tracks.map(\.id), style: .compact, spacing: 10) {
+        let list = TrackListView(tracks: tracks, style: .compact, source: .artist(artistID), context: context)
+        return TrackListScrollView(trackList: list, spacing: 10) {
             pageHeader
-        } rows: { layout in
-            TrackListView(tracks: tracks, style: .compact, source: .artist(artistID), context: context, layout: layout)
-                .padding(.horizontal, Theme.Layout.contentInset - 10)
         } footer: {
             if artist != nil {
                 if isPopular {

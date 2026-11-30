@@ -49,7 +49,9 @@ struct AlbumDetailView: View {
     }
 
     private var onlineContent: some View {
-        TrackListScrollView(trackIDs: tracks.map(\.id), spacing: 20) {
+        let list = TrackListView(tracks: tracks, source: .album(albumID),
+                                 context: album.map { .album(id: albumID, name: $0.name) })
+        return TrackListScrollView(trackList: list) {
             if let album {
 
                     regularHeader(album).padding(.horizontal, Theme.Layout.contentInset).padding(.top, 16)
@@ -67,10 +69,6 @@ struct AlbumDetailView: View {
                 ErrorStateView(message: errorMessage) { Task { await load(force: true) } }
                     .frame(minHeight: 400)
             }
-        } rows: { layout in
-            TrackListView(tracks: tracks, source: .album(albumID),
-                          context: album.map { .album(id: albumID, name: $0.name) }, layout: layout)
-                .padding(.horizontal, Theme.Layout.contentInset - 10)
         } footer: {
             VStack(alignment: .leading, spacing: 20) {
                 if !otherAlbums.isEmpty {

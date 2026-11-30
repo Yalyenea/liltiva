@@ -31,7 +31,6 @@ struct TrackRow: View {
     let index: Int
     let numberColumnWidth: CGFloat
     var style: TrackRowStyle = .full
-    private let isGridCard: Bool
     var playability: TrackPlayability = .playable
     /// Extra trailing text (e.g. play count for recents).
     var trailingText: String?
@@ -44,24 +43,21 @@ struct TrackRow: View {
     @EnvironmentObject private var player: PlayerService
     @EnvironmentObject private var account: AccountStore
     @Environment(\.openDestination) private var openDestination
-    // Native cells retain this view graph when rebound to another song. Scope
-    // transient state and asynchronous completions to the song they belong to.
     @State private var hoveredTrackID: Int?
-    @State private var addToPlaylistTrack: Track?
+    @Environment(\.trackCollectionPresenter) private var collectionPresenter
     @State private var reducingRecommendationIDs: Set<Int> = []
     /// Only this track's download state, so another row's transfer cannot
     /// re-evaluate this body four times a second.
     @ObservedObject private var downloadState: TrackDownloadState
 
     init(track: Track, index: Int, totalCount: Int, style: TrackRowStyle = .full, playability: TrackPlayability = .playable,
-         isGridCard: Bool = false, trailingText: String? = nil, removableFromPlaylistID: Int? = nil, onRemoved: (() -> Void)? = nil,
+         trailingText: String? = nil, removableFromPlaylistID: Int? = nil, onRemoved: (() -> Void)? = nil,
          onRecommendationReduced: ((Track) -> Void)? = nil, onPlay: @escaping () -> Void) {
         self.track = track
         self.index = index
         // Reserve five digits on every page so collection size cannot shift columns.
         self.numberColumnWidth = 44
         self.style = style
-        self.isGridCard = isGridCard
         self.playability = playability
         self.trailingText = trailingText
         self.removableFromPlaylistID = removableFromPlaylistID
@@ -74,34 +70,29 @@ struct TrackRow: View {
     private var isCurrent: Bool { player.currentTrack?.id == track.id }
     private var isHovering: Bool { hoveredTrackID == track.id }
     private var isReducingRecommendation: Bool { reducingRecommendationIDs.contains(track.id) }
-    private var isOffline: Bool { downloadState.isOffline }
-    private var isPlayable: Bool { playability == .playable || isOffline }
-    private var needsNetwork: Bool { downloadState.needsNetwork }
-    private var unavailableReason: String? {
-        if needsNetwork { return String(localized: "此歌曲需要联网播放") }
-        return isOffline ? nil : playability.reason
+    private var localState: TrackDownloadState.Value {
+        let scope = account.offlineScope
+        if scope == downloadState.accountScope { return downloadState.value }
+        // During sign-in the account may change before its download catalog finishes switching.
+        return DownloadManager.shared.downloadSnapshot(for: track.id, scope: scope).value
     }
+    private var isOffline: Bool { localState.isOffline }
+    private var isPlayable: Bool { playability == .playable || isOffline }
+    private var needsNetwork: Bool { localState.needsNetwork }
     private var showsArtwork: Bool { style != .albumTrack }
     private var isCompactPlaylist: Bool { style == .playlistCompact }
 
     var body: some View {
-        Group {
-            if isGridCard { gridCard } else { listRow }
-        }
-        .contentShape(Rectangle())
-        .background(TrackActivationTarget(activate: playSelectedTrack))
-        .onHover { hovering in
-            hoveredTrackID = hovering ? track.id : nil
-        }
-        .onTapGesture(count: 2, perform: playSelectedTrack)
-        .contextMenu { contextMenuItems }
-        .sheet(item: $addToPlaylistTrack) { selectedTrack in
-            AddToPlaylistSheet(track: selectedTrack)
-        }
-        .onChange(of: track.id) { _ in
-            hoveredTrackID = nil
-            addToPlaylistTrack = nil
-        }
+        listRow
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                hoveredTrackID = hovering ? track.id : nil
+            }
+            .onTapGesture(count: 2, perform: playSelectedTrack)
+            .contextMenu { contextMenuItems }
+            .onChange(of: track.id) {
+                hoveredTrackID = nil
+            }
     }
 
     private var listRow: some View {
@@ -195,63 +186,6 @@ struct TrackRow: View {
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(isCurrent ? Theme.accent : .primary)
             .lineLimit(1)
-    }
-
-    private var gridCard: some View {
-        let reason = unavailableReason
-        return TrackGridCardLayout(hasTrailingText: trailingText != nil) {
-            Color.clear
-                .overlay {
-                    CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(400), animated: false, releasesOnDisappear: true) {
-                        Rectangle().fill(.primary.opacity(0.06))
-                            .overlay {
-                                Image(systemName: "music.note")
-                                    .font(.system(size: 28))
-                                    .foregroundStyle(.tertiary)
-                            }
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.standard, style: .continuous))
-                .opacity(reason == nil ? 1 : 0.45)
-                .overlay(alignment: .topTrailing) {
-                    if let reason {
-                        Text(reason)
-                            .font(.system(size: 10, weight: .medium))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(.regularMaterial, in: Capsule())
-                            .padding(6)
-                    }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if reason == nil && isHovering {
-                        PlayOverlayButton(visible: true, size: 30, action: playSelectedTrack)
-                            .accessibilityLabel("播放")
-                            .padding(7)
-                            .transition(.scale(scale: 0.7).combined(with: .opacity))
-                    }
-                }
-                .animation(AppAnimation.spring, value: isHovering)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    if isCurrent && player.isPlaying {
-                        Image(systemName: "speaker.wave.2.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.accent)
-                            .accessibilityLabel("正在播放")
-                    }
-                    songTitle
-                }
-                artistLinks
-                if let trailingText {
-                    Text(trailingText)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-        }
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
     }
 
     private func playSelectedTrack() {
@@ -358,7 +292,7 @@ struct TrackRow: View {
             Task { await account.toggleLike(trackID: track.id) }
         }
         Button("收藏到歌单…") {
-            addToPlaylistTrack = track
+            collectionPresenter?.track = track
         }
         if let pid = removableFromPlaylistID {
             Button("从歌单中删除", role: .destructive) {
@@ -410,40 +344,9 @@ struct TrackRow: View {
     }
 }
 
-private struct TrackGridCardLayout: Layout {
-    let hasTrailingText: Bool
-
-    private let artworkSpacing: CGFloat = 6
-    // Title and artist each occupy one line. Recent plays can add one more.
-    private var metadataHeight: CGFloat { hasTrailingText ? 49 : 34 }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        // The lazy grid can measure a row without shaping its titles and
-        // artist links or constructing the layout for the artwork.
-        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? Theme.Layout.cardSize
-        return CGSize(width: width, height: width + artworkSpacing + metadataHeight)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews[0].place(at: bounds.origin, anchor: .topLeading,
-                         proposal: ProposedViewSize(width: bounds.width, height: bounds.width))
-        subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + bounds.width + artworkSpacing),
-                         anchor: .topLeading,
-                         proposal: ProposedViewSize(width: bounds.width, height: metadataHeight))
-    }
-}
-
 // MARK: - Track list
 
 struct TrackListView: View {
-    enum Layout {
-        case stack
-        /// One reusable native table cell, retaining the complete playback queue.
-        case singleRow(Int)
-        /// The parent grid proposes the cover width and positions this song.
-        case gridItem(Int)
-    }
-
     private let rowSpacing: CGFloat = 1
 
     let tracks: [Track]
@@ -457,7 +360,6 @@ struct TrackListView: View {
     var recommendationContext: RecommendationContext?
     var onRecommendationReduced: ((Track, Track) -> Void)?
     var selection: Binding<Set<Int>>?
-    var layout: Layout = .stack
     var trailingText: ((Int) -> String?)?
     /// An offline-filtered collection has already checked every row against the local audio index.
     var offlineOnly = false
@@ -466,33 +368,15 @@ struct TrackListView: View {
     private let player = PlayerService.shared
     @EnvironmentObject private var account: AccountStore
 
-    @ViewBuilder
     var body: some View {
-        switch layout {
-        case .stack:
-            LazyVStack(spacing: rowSpacing) { rows(in: tracks.indices) }
-        case .singleRow(let index):
-            // The native table already provides one reusable cell. A keyed
-            // ForEach here would discard the entire row graph on every reuse.
-            row(at: index)
-        case .gridItem(let index):
-            row(at: index, isGridCard: true)
+        LazyVStack(spacing: rowSpacing) {
+            ForEach(tracks.indices, id: \.self) { index in
+                trackRow(at: index)
+            }
         }
     }
 
-    func withLayout(_ layout: Layout) -> Self {
-        var list = self
-        list.layout = layout
-        return list
-    }
-
-    private func rows(in range: Range<Int>) -> some View {
-        ForEach(range.map { (index: $0, track: tracks[$0]) }, id: \.track.id) { index, _ in
-            row(at: index)
-        }
-    }
-
-    private func trackRow(at index: Int, isGridCard: Bool = false) -> TrackRow {
+    private func trackRow(at index: Int) -> TrackRow {
         let track = tracks[index]
         let recommendationHandler = onRecommendationReduced
         return TrackRow(
@@ -500,8 +384,8 @@ struct TrackListView: View {
             index: style == .albumTrack ? (track.trackNo > 0 ? track.trackNo : index + 1) : index + 1,
             totalCount: tracks.count,
             style: style,
-            playability: playability(of: track, in: account),
-            isGridCard: isGridCard,
+            playability: offlineOnly ? .playable : track.playability(privilege: privileges[track.id],
+                isLoggedIn: account.isLoggedIn, vipType: account.vipType),
             trailingText: trailingText?(index),
             removableFromPlaylistID: removableFromPlaylistID,
             onRemoved: { onRemoved?(track) },
@@ -509,61 +393,78 @@ struct TrackListView: View {
                 ? nil
                 : { replacement in recommendationHandler?(track, replacement) }
         ) {
-            play(in: account, startAt: track)
-        }
-    }
-
-    private func row(at index: Int, isGridCard: Bool = false) -> some View {
-        let track = tracks[index]
-        let row = trackRow(at: index, isGridCard: isGridCard)
-        return VStack(spacing: 0) {
-            if let selection {
-                let selected = selection.wrappedValue.contains(track.id)
-                Button {
-                    if selected { selection.wrappedValue.remove(track.id) }
-                    else { selection.wrappedValue.insert(track.id) }
-                } label: {
-                    HStack(spacing: 0) {
-                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 20))
-                            .foregroundStyle(selected ? Theme.accent : Color.secondary)
-                            .frame(width: 32)
-                        row.disabled(true).allowsHitTesting(false).accessibilityHidden(true)
-                    }
-                    .contentShape(Rectangle())
-                    .background(Theme.accent.opacity(selected ? 0.07 : 0), in: RoundedRectangle(cornerRadius: Theme.Radius.standard))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("\(track.name), \(track.artistNames)"))
-                .accessibilityValue(selected ? Text("已选择") : Text("未选择"))
-                .accessibilityIdentifier("select-download-\(track.id)")
-            } else { row }
+            play(in: account, startAt: index)
         }
     }
 
     func canPlay(in account: AccountStore) -> Bool {
-        selection == nil && tracks.contains { playability(of: $0, in: account) == .playable }
+        guard selection == nil else { return false }
+        return offlineOnly ? !tracks.isEmpty : tracks.contains(where: playbackFilter(in: account))
     }
 
     @discardableResult
-    func play(in account: AccountStore, startAt track: Track? = nil) -> Bool {
-        // Bulk playback and individual rows use the same visible, ordered tracks.
-        guard selection == nil else { return false }
-        let queue = offlineOnly ? tracks : tracks.filter { playability(of: $0, in: account) == .playable }
-        guard !queue.isEmpty, track.map({ selected in queue.contains { $0.id == selected.id } }) ?? true else { return false }
-        player.play(tracks: queue, source: source, startAt: track, context: context, preferLocalAudio: offlineOnly)
+    func play(in account: AccountStore, startAt index: Int? = nil) -> Bool {
+        guard selection == nil,
+              let queue = playbackQueue(startAt: index, including: playbackFilter(in: account)) else { return false }
+        player.play(tracks: queue.tracks, source: source, startAt: queue.index, context: context, preferLocalAudio: offlineOnly)
         return true
     }
 
-    private func playability(of track: Track, in account: AccountStore) -> TrackPlayability {
-        // Read, not observed: each row watches its own download state, so a
-        // transfer elsewhere must not rebuild the whole list.
-        if offlineOnly || DownloadManager.shared.offlineTracksByID[track.id] != nil { return .playable }
-        return track.playability(
-            privilege: privileges[track.id],
-            isLoggedIn: account.isLoggedIn,
-            vipType: account.vipType
-        )
+    func playbackQueue(startAt index: Int?, including playable: (Track) -> Bool) -> (tracks: [Track], index: Int?)? {
+        guard !tracks.isEmpty, index.map(tracks.indices.contains) ?? true else { return nil }
+        if offlineOnly { return (tracks, index) }
+        // Filtering changes queue positions. Preserve the exact selected occurrence
+        // when a playlist has multiple entries for the same song.
+        var queue: [Track] = []
+        queue.reserveCapacity(tracks.count)
+        var queueIndex: Int?
+        for (offset, track) in tracks.enumerated() where playable(track) {
+            if offset == index { queueIndex = queue.count }
+            queue.append(track)
+        }
+        guard !queue.isEmpty, index == nil || queueIndex != nil else { return nil }
+        return (queue, queueIndex)
+    }
+
+    private func playbackFilter(in account: AccountStore) -> (Track) -> Bool {
+        playbackFilter(downloads: .shared, scope: account.offlineScope,
+                       isLoggedIn: account.isLoggedIn, vipType: account.vipType)
+    }
+
+    func playbackFilter(downloads: DownloadManager, scope: String?, isLoggedIn: Bool, vipType: Int) -> (Track) -> Bool {
+        // Snapshot account privileges and local IDs once per queue, including
+        // audio whose display metadata has not been fetched yet.
+        let localIDs = downloads.localPlaybackIDs(for: scope)
+        let online = downloads.availability.isConnected != false
+        return { [privileges] track in
+            localIDs.contains(track.id) || (online && track.playability(privilege: privileges[track.id],
+                isLoggedIn: isLoggedIn, vipType: vipType) == .playable)
+        }
+    }
+
+}
+
+@MainActor @Observable
+final class TrackCollectionPresenter {
+    var track: Track?
+}
+
+extension EnvironmentValues {
+    @Entry var trackCollectionPresenter: TrackCollectionPresenter?
+}
+
+extension View {
+    func trackCollectionSheet() -> some View { modifier(TrackCollectionSheet()) }
+}
+
+private struct TrackCollectionSheet: ViewModifier {
+    @State private var presenter = TrackCollectionPresenter()
+
+    func body(content: Content) -> some View {
+        @Bindable var presenter = presenter
+        content
+            .environment(\.trackCollectionPresenter, presenter)
+            .sheet(item: $presenter.track) { AddToPlaylistSheet(track: $0) }
     }
 }
 

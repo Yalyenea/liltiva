@@ -6,7 +6,11 @@ final class CloudContent: ObservableObject {
     static let shared = CloudContent()
 
     @Published private(set) var snapshot: CloudSnapshot? {
-        didSet { discardDisplayedTracks() }
+        didSet {
+            displayRevision += 1
+            sortedIndices.removeAll()
+            discardDisplayedTracks()
+        }
     }
     @Published private(set) var isLoading = true
     @Published private(set) var isRefreshing = false
@@ -37,23 +41,69 @@ final class CloudContent: ObservableObject {
         self.pageLoader = pageLoader
     }
 
+    private var sourceTracks: [Track]?
+    private var sortedIndices: [PlaylistTrackSort: [Int]] = [:]
     private var lastDisplay: (query: String, sort: PlaylistTrackSort, tracks: [Track])?
-    var tracks: [Track] { tracks(matching: "") }
-    var hasTracks: Bool { snapshot?.items.contains { $0.simpleSong != nil } == true }
+    private(set) var displayRevision = 0
 
-    func discardDisplayedTracks() { lastDisplay = nil }
+    var tracks: [Track] {
+        if let sourceTracks { return sourceTracks }
+        let tracks = snapshot?.items.compactMap(\.simpleSong) ?? []
+        sourceTracks = tracks
+        return tracks
+    }
 
-    func tracks(matching query: String, sort: PlaylistTrackSort = .addedNewestFirst) -> [Track] {
-        if let lastDisplay, lastDisplay.query == query, lastDisplay.sort == sort { return lastDisplay.tracks }
+    var hasTracks: Bool { sourceTracks.map { !$0.isEmpty } ?? (snapshot?.items.contains { $0.simpleSong != nil } == true) }
+
+    func discardDisplayedTracks() {
+        sourceTracks = nil
+        lastDisplay = nil
+    }
+
+    func matchesAccount(scope: String?, session: String?) -> Bool {
+        loadedScope == scope && loadedSession == session
+    }
+
+    func prepareOrdering(_ sort: PlaylistTrackSort, revision: Int) async {
+        guard revision == displayRevision, !Task.isCancelled,
+              sort != .addedNewestFirst, sortedIndices[sort] == nil, let items = snapshot?.items else { return }
+        guard let indices = try? await Self.orderedIndices(in: items, sort: sort),
+              revision == displayRevision, !Task.isCancelled,
+              matchesAccount(scope: accountScope(), session: accountSession()) else { return }
+        objectWillChange.send()
+        sortedIndices[sort] = indices
+    }
+
+    @concurrent
+    nonisolated private static func orderedIndices(in items: [CloudSongItem], sort: PlaylistTrackSort) async throws -> [Int] {
+        try Task.checkCancellation()
+        let entries = items.enumerated().compactMap { index, item in
+            item.simpleSong.map { (index: index, track: $0) }
+        }
+        return try await sort.sortedInBackground(entries, by: \.track).map(\.index)
+    }
+
+    func tracks(matching query: String, sort: PlaylistTrackSort = .addedNewestFirst) -> [Track]? {
         let search = PlaylistTrackSearch(query)
-        let matches: [Track] = snapshot?.items.compactMap { item in
+        if search.isEmpty, sort == .addedNewestFirst { return tracks }
+        if let lastDisplay, lastDisplay.query == search.query, lastDisplay.sort == sort { return lastDisplay.tracks }
+        guard let items = snapshot?.items, !items.isEmpty else { return [] }
+
+        func match(_ item: CloudSongItem) -> Track? {
             guard let track = item.simpleSong else { return nil }
             // Matched tracks and the original uploads can have different names and tags.
             return search.matches(track) || search.matches(item.songName) || search.matches(item.artist)
                 || search.matches(item.album) || search.matches(item.fileName) ? track : nil
-        } ?? []
-        let result = sort.sorted(matches)
-        lastDisplay = (query, sort, result)
+        }
+        let result: [Track]
+        if sort == .addedNewestFirst {
+            result = items.compactMap(match)
+        } else {
+            // Ordered indexes keep the upload tags paired with each track.
+            guard let indices = sortedIndices[sort] else { return nil }
+            result = indices.compactMap { match(items[$0]) }
+        }
+        lastDisplay = (search.query, sort, result)
         return result
     }
 
